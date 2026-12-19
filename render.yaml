@@ -1,0 +1,11 @@
+# Render blueprint: runs server.js, which serves the game and relays multiplayer.
+services:
+  - type: web
+    name: rallye98
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: "true"
+    startCommand: node server.js
+    healthCheckPath: /
+    autoDeploy: true

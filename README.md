@@ -85,6 +85,8 @@ node server.js
 
 It prints the address to open, for this machine and for others on the same network (port 9898; `node server.js 8000` changes it, and `node server.js 9898 127.0.0.1` keeps it to this machine). Everybody opens that address instead of `index.html`. To play over the internet, put the server somewhere your friends can reach.
 
+**Over the internet.** The same `server.js` runs on any host that runs Node: it takes its port from the `PORT` variable the host sets, and `render.yaml` describes it for Render's free plan. Put the address of that server in `netHome` at the top of `net.js` (as `wss://…/mp`), and a copy of the game with no server of its own, such as the GitHub Pages site or `index.html` opened from disk, connects there instead. A free host puts an idle server to sleep, so the first connection of the day can take up to a minute: the menu says it is waking the server and keeps trying.
+
 **Main menu → Multiplayer.** *Host a race* opens a room and shows its four-digit code; *Join a race* takes a friend's code; *Driver* sets the three characters shown above your car. In the lobby, Create or L copies an invitation link (`?join=1234`) that opens the game straight into the room. The host chooses the mode, the rally and the stage (a classic stage, or a fresh special: Triangle or N rolls another road). Everybody chooses their own car with D-pad left/right, and their tyres and tune come from their own Garage. Guests press Cross when ready, the host presses Cross to start: if somebody is not ready, a second press starts anyway.
 
 | Mode | Start | Other cars |

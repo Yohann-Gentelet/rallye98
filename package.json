@@ -1,0 +1,13 @@
+{
+  "name": "rallye98",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Rallye 98: a late-90s style rally and touge driving game for the browser",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/net.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

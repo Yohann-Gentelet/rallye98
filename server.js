@@ -7,7 +7,8 @@
 //
 // The port defaults to 9898 and the address to every interface, so players on
 // the same network can open http://<this machine>:9898. Pass 127.0.0.1 as the
-// address to keep it to this machine.
+// address to keep it to this machine. On a hosting service the port comes from
+// the PORT variable the service sets, and its own front end adds https and wss.
 //
 // The server knows nothing about the game. It keeps who is in which room, who
 // hosts it, the host's last stage setup and each player's last description
@@ -25,7 +26,10 @@ const roomSize = 4,
   // A race starts this long after the host asks, so the message reaches everybody first.
   startDelay = 5000,
   // A player who has said nothing for this long is gone.
-  silence = 20000;
+  silence = 20000,
+  // The game sends about 31 messages a second. Far more than that is not the game.
+  maxRate = 150,
+  maxClients = 800;
 const root = __dirname,
   types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' };
 const now = () => performance.now();
@@ -72,7 +76,8 @@ function frame(text, opcode = 1) {
 }
 
 const rooms = new Map();
-let nextId = 1;
+let nextId = 1,
+  clients = 0;
 // Addresses other machines on the network can reach this one at.
 function lanAddresses() {
   return Object.values(os.networkInterfaces())
@@ -170,10 +175,16 @@ function handle(client, text) {
 
 function accept(req, socket) {
   const key = req.headers['sec-websocket-key'];
-  if (new URL(req.url, 'http://x').pathname !== '/mp' || !key || req.headers.upgrade?.toLowerCase() !== 'websocket') {
+  if (
+    new URL(req.url, 'http://x').pathname !== '/mp' ||
+    !key ||
+    req.headers.upgrade?.toLowerCase() !== 'websocket' ||
+    clients >= maxClients
+  ) {
     socket.destroy();
     return;
   }
+  clients++;
   const answer = crypto
     .createHash('sha1')
     .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
@@ -185,8 +196,14 @@ function accept(req, socket) {
   const client = { id: nextId++, socket, room: null, info: null, heard: now() };
   let pending = Buffer.alloc(0),
     // Pieces of a message sent in several frames.
-    parts = [];
+    parts = [],
+    // Messages in the current second.
+    second = 0,
+    count = 0,
+    open = true;
   const close = () => {
+    if (open) clients--;
+    open = false;
     clearInterval(watch);
     leave(client);
     socket.destroy();
@@ -221,6 +238,9 @@ function accept(req, socket) {
         if (fin) {
           const text = Buffer.concat(parts).toString('utf8');
           parts = [];
+          const s = Math.floor(now() / 1000);
+          if (s !== second) (second = s), (count = 0);
+          if (++count > maxRate) return close();
           try {
             handle(client, text);
           } catch (error) {
@@ -234,7 +254,7 @@ function accept(req, socket) {
   socket.on('error', close);
 }
 
-const bound = { port: Number(process.argv[2]) || 9898, lan: [] };
+const bound = { port: Number(process.argv[2]) || Number(process.env.PORT) || 9898, lan: [] };
 const address = process.argv[3] || '0.0.0.0';
 const server = http.createServer(serveFile);
 server.on('upgrade', accept);

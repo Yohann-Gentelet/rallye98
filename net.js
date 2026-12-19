@@ -101,6 +101,11 @@ function applyContact(c, hit, clock, share = 0.5) {
 // ---- Connection ----------------------------------------------------------
 const netModes = { attack: 'TIME ATTACK', tandem: 'TANDEM' },
   netPort = 9898,
+  // A server.js kept on the internet, for when the game's own address has none
+  // (a static site, or index.html opened from disk). Empty for none.
+  netHome = '',
+  // A free host puts an idle server to sleep. Waking takes up to a minute.
+  netWake = 75000,
   // Metres between cars lined up for a tandem run.
   netGap = 8,
   netNames = ['ACE', 'FOX', 'JET', 'KIT', 'MAX', 'REX', 'SKY', 'ZED', 'NEO', 'RAY', 'IVY', 'LEO', 'SAM', 'TOM', 'ZOE', 'KAI'];
@@ -132,6 +137,10 @@ const net = {
   ghostly: 0,
   lan: [],
   port: netPort,
+  // Connected to the server at netHome rather than one beside the game.
+  hosted: false,
+  // Counts connection attempts, so that an abandoned one stops retrying.
+  attempt: 0,
   // Menu rows, and the time until which a second press starts the race regardless.
   pick: 0,
   row: 4,
@@ -207,18 +216,24 @@ function netConnect(first) {
     urls.push((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/mp');
   const usual = 'ws://' + (location.hostname || 'localhost') + ':' + netPort + '/mp';
   if (!urls.includes(usual) && location.protocol !== 'https:') urls.push(usual);
+  if (netHome && !urls.includes(netHome)) urls.push(netHome);
   net.state = 'connecting';
   net.error = '';
+  const run = ++net.attempt,
+    none = netHome ? 'THE RACE SERVER DID NOT ANSWER' : 'NO RACE SERVER.  RUN  NODE SERVER.JS';
+  let waking = 0;
   const attempt = (i) => {
+    if (run !== net.attempt) return;
     let ws = null;
     try {
       ws = new WebSocket(urls[i]);
     } catch {}
-    if (!ws) return i + 1 < urls.length ? attempt(i + 1) : netDrop('NO RACE SERVER.  RUN  NODE SERVER.JS');
+    if (!ws) return i + 1 < urls.length ? attempt(i + 1) : netDrop(none);
     let opened = false;
     net.ws = ws;
     ws.onopen = () => {
       opened = true;
+      net.hosted = urls[i] === netHome;
       net.rtt = Infinity;
       // A burst of pings finds the server's clock, then one every two seconds keeps it.
       for (let k = 0; k < 5; k++) setTimeout(netPing, k * 120);
@@ -230,13 +245,19 @@ function netConnect(first) {
     ws.onclose = () => {
       if (net.ws !== ws) return;
       net.ws = null;
-      if (!opened && i + 1 < urls.length) attempt(i + 1);
-      else netDrop(opened ? 'CONNECTION TO THE RACE LOST' : 'NO RACE SERVER.  RUN  NODE SERVER.JS');
+      if (opened) netDrop('CONNECTION TO THE RACE LOST');
+      else if (i + 1 < urls.length) attempt(i + 1);
+      else if (urls[i] === netHome && performance.now() - (waking ||= performance.now()) < netWake) {
+        // The hosted server may be asleep: keep knocking while it starts.
+        net.error = 'WAKING THE RACE SERVER.  UP TO A MINUTE …';
+        setTimeout(() => attempt(i), 3000);
+      } else netDrop(none);
     };
   };
   attempt(0);
 }
 function netClose() {
+  net.attempt++;
   clearInterval(net.timer);
   const ws = net.ws;
   net.ws = null;
@@ -287,6 +308,7 @@ function netMessage(data) {
     );
   } else if (m.t === 'room') {
     net.state = 'room';
+    net.error = '';
     net.id = m.you | 0;
     net.host = m.host | 0;
     net.code = String(m.code).replace(/\D/g, '').slice(0, 4);
@@ -378,6 +400,8 @@ function netJoin(code) {
 function netAddress() {
   const local = /^(localhost|127\.0\.0\.1|\[::1\])?$/.test(location.hostname);
   if (!local) return location.origin + location.pathname.replace(/index\.html$/, '');
+  // From a copy on this machine, friends open the game the hosted server carries.
+  if (net.hosted) return netHome.replace(/^ws/, 'http').replace(/mp$/, '');
   return 'http://' + (net.lan[0] ?? 'localhost') + ':' + net.port + '/';
 }
 
@@ -766,7 +790,7 @@ function netHUD() {
       "TYPE THE FOUR-DIGIT CODE OF A FRIEND'S ROOM.",
       'THREE CHARACTERS SHOWN ABOVE YOUR CAR.',
     ][net.pick];
-    type(net.error || about, 41, 356, 12, net.error ? '#ff7754' : '#c7daee');
+    type(net.error || about, 41, 356, 12, net.error ? (net.state === 'connecting' ? gold : '#ff7754') : '#c7daee');
     type('TIME ATTACK: GHOSTS, NO CONTACT.   TANDEM: SOLID CARS.', 41, 384, 12, '#c7daee');
     prompts(['×', 'ENTER', 'SELECT'], ['D-PAD', '↑ ↓', 'CHOOSE'], ['○', '⌫', 'BACK']);
     return true;
