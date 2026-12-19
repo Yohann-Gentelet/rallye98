@@ -103,7 +103,7 @@ const netModes = { attack: 'TIME ATTACK', tandem: 'TANDEM' },
   netPort = 9898,
   // A server.js kept on the internet, for when the game's own address has none
   // (a static site, or index.html opened from disk). Empty for none.
-  netHome = '',
+  netHome = 'wss://rallye98.onrender.com/mp',
   // A free host puts an idle server to sleep. Waking takes up to a minute.
   netWake = 75000,
   // Metres between cars lined up for a tandem run.
