@@ -1,0 +1,35 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "rallye98",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8098",
+        "--bind",
+        "127.0.0.1"
+      ],
+      "port": 8098
+    },
+    {
+      "name": "rallye98-music",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8102",
+        "--bind",
+        "127.0.0.1"
+      ],
+      "port": 8102
+    },
+    {
+      "name": "rallye98-multiplayer",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["server.js", "9898", "127.0.0.1"],
+      "port": 9898
+    }
+  ]
+}

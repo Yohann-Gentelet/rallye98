@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RALLYE 98</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+    }
+    body {
+      background: #070e1b;
+      display: grid;
+      place-items: center;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    main {
+      width: min(100vw, 177.77778dvh);
+      aspect-ratio: 16/9;
+      position: relative;
+      user-select: none;
+      isolation: isolate;
+    }
+    canvas {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+    }
+    #crt {
+      image-rendering: auto;
+    }
+    /* The CRT canvas replaces the three layers it is composed from. */
+    main:not(.crt) #crt,
+    main.crt canvas:not(#crt) {
+      visibility: hidden;
+    }
+    p {
+      position: absolute;
+      inset: 30% 10%;
+      background: #102344;
+      color: #fff4d8;
+      font: 20px monospace;
+      padding: 2em;
+    }
+  </style>
+  <main
+    aria-label="Rallye 98. D-pad and Cross navigate the menus. On the grid, D-pad left and right select a car. Left stick to steer, R2 to accelerate, L2 to brake, Cross for handbrake. Options to pause."
+  >
+    <canvas id="sky" width="320" height="180"></canvas>
+    <canvas id="scene" width="320" height="180"></canvas>
+    <canvas id="hud" width="640" height="360"></canvas>
+    <canvas id="crt"></canvas>
+    <p hidden></p>
+  </main>
+  <script>
+    window.onerror = function (m) {
+      const p = document.querySelector('p');
+      p.hidden = false;
+      p.textContent = m;
+    };
+  </script>
+  <script src="drive.js"></script>
+  <script src="stage.js"></script>
+  <script src="debris.js"></script>
+  <script src="save.js"></script>
+  <script src="season.js"></script>
+  <script src="render.js"></script>
+  <script src="crt.js"></script>
+  <script src="art.js"></script>
+  <script src="scenery.js"></script>
+  <script src="world.js"></script>
+  <script src="peugeot.js"></script>
+  <script src="delta.js"></script>
+  <script src="impreza.js"></script>
+  <script src="shell.js"></script>
+  <script src="lancer.js"></script>
+  <script src="celica.js"></script>
+  <script src="t16.js"></script>
+  <script src="rx7.js"></script>
+  <script src="supra.js"></script>
+  <script src="ae86.js"></script>
+  <script src="silvia.js"></script>
+  <script src="skyline.js"></script>
+  <script src="jdm.js"></script>
+  <script src="voice.js"></script>
+  <script src="codriver.js"></script>
+  <script src="pixels.js"></script>
+  <script src="hud.js"></script>
+  <script src="debug.js"></script>
+  <script src="menu.js"></script>
+  <script src="replay.js"></script>
+  <script src="samples.js"></script>
+  <script src="music.js"></script>
+  <script src="livery.js"></script>
+  <script src="haptics.js"></script>
+  <script src="lightbar.js"></script>
+  <script src="engine.js"></script>
+  <script src="tyres.js"></script>
+  <script src="net.js"></script>
+  <script src="game.js"></script>
+</html>
