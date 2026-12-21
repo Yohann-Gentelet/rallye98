@@ -13,6 +13,7 @@ function wheelInputs(saved) {
   const bindings = () => options[options.source] || {};
   const device = (binding) => binding && devices.find((p) => p.key === binding.key);
   const steering = () => !!device(bindings().steer);
+  const target = () => armed && options.source === 'local' ? device(bindings().steer)?.index ?? null : null;
   const raw = (p, b) => b.axis ? p.axes[b.index] : p.buttons[b.index];
   function value(name) {
     const b = bindings()[name], p = device(b);
@@ -95,6 +96,7 @@ function wheelInputs(saved) {
   }
   function poll(pads) {
     const local = options.source === 'local';
+    const stale = local && bridge.stale;
     const sources = local ? bridge.devices : pads;
     const counts = new Map();
     devices = sources.map((p) => {
@@ -105,14 +107,16 @@ function wheelInputs(saved) {
         axes: Array.from(p.axes), buttons: Array.from(p.buttons, (b) => typeof b === 'number' ? b : b.value ?? +b.pressed),
       };
     });
-    const learned = capture && learn();
+    const learned = !stale && capture && learn();
     const bound = bindings();
     const active = Object.values(bound).map(device).filter(Boolean);
     const next = new Set(active.map((p) => p.key + '/' + p.index));
     const lost = [...connected].some((id) => !next.has(id));
     if (lost || (armed && bridge.failed)) disarm();
     const v = {};
-    for (const name of Object.keys(bound)) v[name] = value(name);
+    // Keep device identity through a slow menu frame, but never drive on a
+    // held pedal or fire a button from the old sample when resuming.
+    for (const name of Object.keys(bound)) v[name] = stale ? 0 : value(name);
     const pressed = (name) => {
       const p = device(bound[name]);
       return !!p && !learned && connected.has(p.key + '/' + p.index) && v[name] > 0.55 && last[name] <= 0.55;
@@ -129,7 +133,7 @@ function wheelInputs(saved) {
       owns: (p) => local ? Object.keys(bound).length > 0 : active.some((d) => d.index === p.index),
     };
     connected = next;
-    last = v;
+    if (!stale) last = v;
     return state;
   }
   return {
@@ -145,11 +149,13 @@ function wheelInputs(saved) {
         armed = true;
       }
     },
-    frame(car, live) {
-      const local = options.source === 'local';
-      const target = armed && local ? device(bindings().steer)?.index : null;
-      const torque = live && armed && bridge.ready ? steeringForce(car) * options.gain * (options.invert ? -1 : 1) : 0;
-      bridge.frame(local, target, torque);
+    pause() {
+      // Zero force on the open effect. Only disarming releases the SDL handle.
+      if (armed) bridge.stop(target());
+    },
+    frame(car, driving, allowForce = true) {
+      const torque = driving && allowForce && armed && bridge.ready ? steeringForce(car) * options.gain * (options.invert ? -1 : 1) : 0;
+      bridge.frame(options.source === 'local', target(), torque, driving);
     },
   };
 }
@@ -169,42 +175,54 @@ function steeringForce(car) {
 
 function wheelBridge() {
   let socket, pending = 0, sent = 0, retry = 0, opening = 0;
+  let drivingSince = null, forcePending = false, staleSample = false;
+  const liveTimeout = 150, idleTimeout = 10000;
   const local = ['http://localhost:9898', 'http://127.0.0.1:9898'].includes(location.origin);
   const hosted = ['https://yohann-gentelet.github.io', 'https://rallye98.onrender.com'].includes(location.origin);
   const idle = local ? 'OFFLINE' : hosted ? 'PAIR IN FFB SETUP' : 'USE LOCALHOST:9898';
   const bridge = {
     devices: [], status: idle, local, hosted,
     ready: false, failed: false,
+    get stale() { return staleSample || (pending > 0 && performance.now() - sent > liveTimeout); },
     // Never send the pairing code to the game server or store it with the bindings.
     pair(code) {
       if (!hosted || !/^\d{6}$/.test(code) || socket) return;
       connect(code);
     },
-    stop() {
+    stop(target = null) {
       if (socket?.readyState === 1 && pending < 2) {
-        socket.send('[null,0]');
+        socket.send(JSON.stringify([target, 0]));
         pending++;
         sent = performance.now();
+        forcePending = false;
       }
       bridge.ready = false;
     },
-    frame(enabled, target, force) {
+    frame(enabled, target, force, driving) {
       if (!local && !socket) return;
       const now = performance.now();
       if (!enabled) return disconnect(idle);
-      // Browser permission and the first SDL device scan can both be slow.
-      // Only a neutral probe gets the longer deadline. Live input and force
-      // still cut out after 150 ms, including when a device stops responding.
+      // Finishing or restarting a stage can bypass the pause menu. Queue a
+      // stop immediately, even if the last driving command hasn't replied.
+      if (!driving && forcePending) bridge.stop(target);
+      drivingSince = driving ? drivingSince ?? now : null;
       if (socket && bridge.status === 'CONNECTING' && now - opening > 20000)
         return disconnect('OPEN TIMEOUT');
-      if (pending && now - sent > (bridge.status === 'DETECTING' ? 10000 : 150))
-        return disconnect(bridge.status === 'DETECTING' ? 'SCAN TIMEOUT' : 'LINK LOST');
+      // A stage rebuild can delay the browser's delivery of an idle reply.
+      // Give a pending menu poll one live timeout to finish on resume.
+      const detecting = bridge.status === 'DETECTING';
+      const liveStall = driving && !detecting && now - Math.max(sent, drivingSince) > liveTimeout;
+      if (pending && (liveStall || now - sent > idleTimeout))
+        return disconnect(detecting ? 'SCAN TIMEOUT' : 'LINK LOST');
       if (local && !socket && now >= retry) connect();
       if (!pending && socket?.readyState === 1) {
         if (bridge.status === 'CONNECTING') {
           bridge.status = 'DETECTING';
           socket.send('[null,0]');
-        } else socket.send(JSON.stringify([target, force]));
+        } else {
+          socket.send(JSON.stringify([target, force]));
+          forcePending = force !== 0;
+        }
         sent = now;
         pending++;
       }
@@ -218,6 +236,9 @@ function wheelBridge() {
     bridge.ready = false;
     bridge.status = status;
     pending = 0;
+    drivingSince = null;
+    forcePending = false;
+    staleSample = false;
     retry = performance.now() + (status === idle ? 0 : 2000);
   }
   function connect(code) {
@@ -247,7 +268,11 @@ function wheelBridge() {
       if (!Array.isArray(data?.devices) || !['idle', 'ready', 'unavailable', 'error'].includes(data.state))
         return disconnect('INVALID RESPONSE');
       bridge.devices = data.devices;
-      bridge.ready = data.state === 'ready';
+      // Old replies keep the connection alive but cannot restore torque or
+      // pedal input. The next timely zero-force exchange does that.
+      staleSample = pending > 1 || performance.now() - sent > liveTimeout;
+      bridge.ready = !staleSample && data.state === 'ready';
+      if (pending === 1) forcePending = false;
       if (data.state !== 'idle') bridge.failed = ['unavailable', 'error'].includes(data.state);
       bridge.status = bridge.failed ? 'NO CONSTANT FORCE' : 'CONNECTED';
       pending--;

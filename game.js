@@ -411,7 +411,7 @@ function tune() {
 function pause(value) {
   audio?.radio.stop();
   wheel.cancel();
-  if (value && wheel.armed) wheel.bridge.stop();
+  if (value) wheel.pause();
   if (race) race.startRequested = false;
   paused = value;
   selection = 0;
@@ -1244,7 +1244,7 @@ function paint() {
 // Rumble only while a pad drives a live run: never in menus, pause or the countdown.
 function vibrate(now) {
   const driving = !screen && !paused && started && (!race || race.phase === 'running');
-  wheel.frame(car, driving && input.wheel && !document.hidden && document.hasFocus() && (!debugOn || timeScale > 0));
+  wheel.frame(car, driving, input.wheel && !document.hidden && document.hasFocus() && (!debugOn || timeScale > 0));
   const live = vibration && padMode && driving;
   rumble.frame(now, live ? rumble.slide(car) : 0, live, live ? rumble.front(car) : null);
   // The lightbar follows the rev counter from the countdown on, so a launch can be revved.
