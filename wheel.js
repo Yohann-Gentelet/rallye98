@@ -162,9 +162,17 @@ function steeringForce(car) {
 function wheelBridge() {
   let socket, pending = 0, sent = 0, retry = 0;
   const local = ['http://localhost:9898', 'http://127.0.0.1:9898'].includes(location.origin);
+  const hosted = ['https://yohann-gentelet.github.io', 'https://rallye98.onrender.com'].includes(location.origin);
+  const idle = local ? 'OFFLINE' : hosted ? 'PAIR IN FFB SETUP' : 'USE LOCALHOST:9898';
   const bridge = {
-    devices: [], status: local ? 'OFFLINE' : 'USE LOCALHOST:9898',
+    devices: [], status: idle, local, hosted,
     ready: false, failed: false,
+    // The pairing code stays in memory just until this connection opens.
+    // Never send it to the game server or store it with the bindings.
+    pair(code) {
+      if (!hosted || !/^\d{6}$/.test(code) || socket) return;
+      connect(code);
+    },
     stop() {
       if (socket?.readyState === 1 && pending < 2) {
         socket.send('[null,0]');
@@ -174,40 +182,19 @@ function wheelBridge() {
       bridge.ready = false;
     },
     frame(enabled, target, force) {
-      if (!local) return;
+      if (!local && !socket) return;
       const now = performance.now();
       if (!enabled || (pending && now - sent > 150)) {
         socket?.close();
         socket = null;
         bridge.devices = [];
         bridge.ready = false;
-        bridge.status = 'OFFLINE';
+        bridge.status = idle;
         pending = 0;
         retry = now + (enabled ? 1500 : 0);
         return;
       }
-      if (!socket && now >= retry) {
-        const ws = socket = new WebSocket('ws://127.0.0.1:9899');
-        bridge.status = 'CONNECTING';
-        ws.onmessage = (e) => {
-          if (ws !== socket) return;
-          const data = JSON.parse(e.data);
-          bridge.devices = data.devices;
-          bridge.ready = data.state === 'ready';
-          if (data.state !== 'idle') bridge.failed = ['unavailable', 'error'].includes(data.state);
-          bridge.status = bridge.failed ? 'NO CONSTANT FORCE' : 'CONNECTED';
-          pending--;
-        };
-        ws.onclose = () => {
-          if (ws !== socket) return;
-          socket = null;
-          bridge.devices = [];
-          bridge.ready = false;
-          pending = 0;
-          bridge.status = 'OFFLINE';
-          retry = performance.now() + 2000;
-        };
-      }
+      if (local && !socket && now >= retry) connect();
       if (!pending && socket?.readyState === 1) {
         socket.send(JSON.stringify([target, force]));
         sent = now;
@@ -215,6 +202,39 @@ function wheelBridge() {
       }
     },
   };
+  function connect(code) {
+    let ws;
+    try {
+      ws = socket = new WebSocket('ws://127.0.0.1:9899');
+    } catch {
+      bridge.status = 'ACCESS BLOCKED';
+      retry = performance.now() + 2000;
+      return;
+    }
+    bridge.status = 'CONNECTING';
+    if (hosted) ws.onopen = () => {
+      if (ws === socket) ws.send(code);
+      code = '';
+    };
+    ws.onmessage = (e) => {
+      if (ws !== socket) return;
+      const data = JSON.parse(e.data);
+      bridge.devices = data.devices;
+      bridge.ready = data.state === 'ready';
+      if (data.state !== 'idle') bridge.failed = ['unavailable', 'error'].includes(data.state);
+      bridge.status = bridge.failed ? 'NO CONSTANT FORCE' : 'CONNECTED';
+      pending--;
+    };
+    ws.onclose = (e) => {
+      if (ws !== socket) return;
+      socket = null;
+      bridge.devices = [];
+      bridge.ready = false;
+      pending = 0;
+      bridge.status = ({ 4401: 'CHECK CODE', 4403: 'RESTART HELPER', 1013: 'HELPER IN USE' })[e.code] || 'OFFLINE';
+      retry = performance.now() + 2000;
+    };
+  }
   return bridge;
 }
 
@@ -261,6 +281,7 @@ function wheelRows(back, page) {
     }],
     level('Steering dead zone', 'centre', 20),
     level('Pedal dead zone', 'pedal', 25),
+    ['Install or pair FFB helper', null, (key) => key === 'accept' && ffbSetup.open(), { page: 'installer' }],
   ];
   const sources = ['off', 'browser', 'local'];
   return [
@@ -315,7 +336,7 @@ function wheelPanel() {
   });
   type('DEVICES   /   ' + devices.length, 572, 291, 15, gold);
   if (!devices.length) {
-    type(local ? 'RUN TOOLS/WHEEL.PY' : 'CONNECT AND PRESS A BUTTON', 572, 320, 13, dim);
+    type(local ? 'CHECK FFB SETUP AND USB' : 'CONNECT AND PRESS A BUTTON', 572, 320, 13, dim);
   }
   const focus = wheel.device(learning?.binding || wheel.bindings()[rows[selection]?.[3]?.bind]);
   const start = max(0, devices.indexOf(focus) - 4);
@@ -340,7 +361,8 @@ function wheelPanel() {
       'ENTER TO ARM FORCE FEEDBACK FOR THIS SESSION. ONLY ACTIVE WHEN DRIVING.';
   }
   if (o.source === 'off') hint = 'CHOOSE BROWSER OR LOCAL SDL TO BIND INPUTS';
-  if (local && wheel.bridge.status === 'OFFLINE') hint = 'START THE WHEEL HELPER WITH PYTHON TOOLS/WHEEL.PY';
+  if (local && !['CONNECTED', 'NO CONSTANT FORCE'].includes(wheel.bridge.status))
+    hint = 'OPEN FORCE FEEDBACK AND TUNING TO INSTALL OR PAIR THE HELPER';
   if (learning) {
     hint = learning.name === 'steer'
       ? !learning.binding ? 'TURN RIGHT TO YOUR DESIRED LOCK' :

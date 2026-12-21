@@ -123,6 +123,7 @@ try {
 const screenEl = document.querySelector('main');
 const rumble = haptics();
 const wheel = wheelInputs(save.opts.wheel);
+const ffbSetup = forceFeedbackSetup();
 const lights = lightbar();
 lights.connect(false);
 let padMode = false,
@@ -763,7 +764,7 @@ const menuPlace = () =>
             ? 'results'
             : null;
 function command(key) {
-  if (!key) return;
+  if (!key || ffbSetup.active) return;
   const from = menuPlace();
   act(key);
   if (audio && !muted) audio.blips.play(menuSound(key, from, menuPlace()));
@@ -864,6 +865,7 @@ const binds = {
   ArrowRight: 'right',
 };
 window.onkeydown = (e) => {
+  if (ffbSetup.active || e.target.id === 'ffb-open') return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
   if (e.repeat) return;
@@ -913,7 +915,8 @@ function debugKey(code) {
   return true;
 }
 window.onkeyup = (e) => keys.delete(e.code);
-window.onpointerdown = () => {
+window.onpointerdown = (event) => {
+  if (ffbSetup.active || event.target.id === 'ffb-open') return;
   enableAudio();
   // A click is the gesture WebHID needs to ask for the DualSense lightbar.
   const pads = Array.from(navigator.getGamepads?.() || []);
@@ -1254,6 +1257,7 @@ function frame(now) {
   frameTime = mix(frameTime, now - last0, 0.05);
   last0 = now;
   vibrate(now);
+  ffbSetup.refresh();
   paint();
   if (query.has('fps')) type(Math.round(1000 / frameTime) + ' FPS', 480, 534, 13, gold, 'center');
   const tube = crtOn && !!crt;

@@ -41,7 +41,19 @@ Open **Options → Controls → Wheel setup** from the main menu or **Esc → Co
 
 ### Local SDL and force feedback
 
-On the computer connected to the wheel, install its driver and check that the controls move in the driver panel. From the game folder, run the following with Node and Python 3.9 or newer. On Windows, `py` can replace `python`.
+**On the website**, select **FFB setup** at the top right of the main menu. You can also use **Wheel setup → Force feedback and tuning → Install or pair FFB helper**. Install your wheel driver first, download the ZIP for your rig and extract the whole folder.
+
+| Platform | Download and launch |
+| --- | --- |
+| Windows x64 | [Windows helper](./rallye98-ffb-windows-x64.zip) · Use **Extract All** and double-click **Start Windows.cmd**. Python and SDL are included. |
+| macOS | [Mac / Linux helper](./rallye98-ffb.zip) · Install Python 3.9+ and open **Start Mac.command**. |
+| Linux | [Mac / Linux helper](./rallye98-ffb.zip) · Use Python 3.9+ with venv and run `python3 start.py` in the extracted folder. |
+
+Mac and Linux need internet access on first launch to install dependencies into a private folder. Keep the helper window open while playing. In **FFB setup**, enter the six digits shown in that window, click **Connect**, then **Wheel setup**. If Chrome asks for [local or loopback access](https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access), allow it for the game. Pairing selects **Local SDL**. You still arm steering torque separately.
+
+The helper listens on 127.0.0.1 only. Website pairing accepts the project's GitHub Pages and Render origins. Re-enter the code after refreshing the page. Restart the helper for a fresh code or after five incorrect attempts. Press Ctrl+C to stop it. To uninstall, delete the extracted folder.
+
+**Running from source** is optional. From the game folder, run the following with Node and Python 3.9 or newer. On Windows, `py` can replace `python`.
 
 ```sh
 python -m pip install -r tools/requirements-wheel.txt
@@ -49,6 +61,8 @@ python tools/wheel.py
 ```
 
 In another terminal run `node server.js 9898 127.0.0.1`. Open [the local game](http://localhost:9898), select **Local SDL** and check for **Connected**. Keep both terminals open. The helper accepts one game tab from localhost or 127.0.0.1 on port 9898. Use Ctrl+C to stop each process.
+
+### Calibration
 
 1. Centre the rim, release the pedals and put the shifter in neutral. Highlight **Steering**, press Enter, turn right to the desired lock, turn to the left lock, then centre it. The rack follows this range directly, bypassing stick sensitivity, speed-based lock and countersteer assist.
 2. Select each pedal and the handbrake in turn. Press Enter, move through the full stroke and release. This learns the resting point, range and direction, including inverted or combined axes. A switch handbrake can use a button. Check the live meters at rest and at full travel. Adjust dead zones under **Force feedback and tuning**. Esc cancels and Delete clears a binding.
@@ -193,3 +207,13 @@ The simulation uses 120 Hz steps and renders at the browser's animation rate. Fr
 - `node tests/net.cjs` checks the contact between two cars (momentum kept, a chasing car held behind the leader), then starts `server.js` and plays a room through: joining by code, the relay, the timed start and a change of host.
 - `node tests/pad.cjs` checks the browser with simulated gamepad, keyboard and four-device wheel inputs and renders a co-driver call through Web Audio. It needs Puppeteer available to Node. Set `CHROME_PATH` to the Chrome executable if Puppeteer doesn't have its own browser. It does not exercise USB or Bluetooth hardware.
 - `node tests/wheel.cjs` checks shifting, clutch, pedals and force output. With the wheel dependencies installed, `python -m unittest discover -s tests -p test_wheel.py` checks a virtual SDL wheel and the force limit and timeout with a simulated motor.
+
+### Rebuilding the FFB downloads
+
+The two root ZIPs are static files for GitHub Pages and the Node server. Run `python3 tools/package-wheel.py --check` to check their integrity and compare the included helper and launchers with the project sources. To rebuild both, place the [Python 3.13.13 Windows embeddable package (64-bit)](https://www.python.org/downloads/release/python-31313/) in a temporary directory, then run these commands using that directory in place of `/tmp/ffb`. The packager verifies the runtime and wheel checksums before bundling them.
+
+```sh
+python3 -m pip download --only-binary=:all: --platform win_amd64 --python-version 3.13 --dest /tmp/ffb PySDL2==0.9.17 pysdl2-dll==2.32.10 websockets==15.0.1
+python3 tools/package-wheel.py --windows-from /tmp/ffb
+python3 tools/package-wheel.py --check
+```

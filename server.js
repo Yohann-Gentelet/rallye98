@@ -42,6 +42,7 @@ function serveFile(req, res) {
     name = null;
   }
   if (name === '/') name = '/index.html';
+  const installer = name === '/rallye98-ffb.zip' || name === '/rallye98-ffb-windows-x64.zip';
   // Only the game's own pages, scripts and pictures, from this folder alone.
   const file = name && path.join(root, path.normalize(name)),
     ok =
@@ -50,7 +51,7 @@ function serveFile(req, res) {
       path.dirname(file) === root &&
       !path.basename(file).startsWith('.') &&
       path.basename(file) !== 'server.js' &&
-      types[path.extname(file)];
+      (installer || types[path.extname(file)]);
   if (!ok) {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     res.end('Not found');
@@ -62,7 +63,11 @@ function serveFile(req, res) {
       res.end('Not found');
       return;
     }
-    res.writeHead(200, { 'Content-Type': types[path.extname(file)], 'Cache-Control': 'no-cache' });
+    if (installer) res.setHeader('Content-Disposition', 'attachment; filename="' + path.basename(file) + '"');
+    res.writeHead(200, {
+      'Content-Type': installer ? 'application/zip' : types[path.extname(file)],
+      'Cache-Control': 'no-cache',
+    });
     res.end(req.method === 'HEAD' ? undefined : data);
   });
 }

@@ -2,14 +2,19 @@
 import asyncio
 import ctypes
 import json
+import logging
 import math
+import secrets
+import sys
 
 import sdl2 as sdl
 from websockets.asyncio.server import serve
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidMessage
 
-# Only the local game may take the wheel. No remote hosts, file URLs or LAN clients.
+# The development bridge is local-only. The downloadable launcher also
+# accepts the two game sites, with a fresh pairing code on every launch.
 ORIGINS = ["http://localhost:9898", "http://127.0.0.1:9898"]
+SITES = ["https://yohann-gentelet.github.io", "https://rallye98.onrender.com"]
 MAX_FORCE = 0.30
 TIMEOUT = 0.1
 
@@ -124,14 +129,48 @@ async def session(socket):
         busy = False
 
 
-async def main():
+def website_handler(code):
+    attempts = 0
+
+    async def connect(socket):
+        nonlocal attempts
+        if socket.request.headers.get("Origin") in SITES:
+            if attempts >= 5:
+                await socket.close(4403, "Restart the helper for a new code")
+                return
+            try:
+                entered = await asyncio.wait_for(socket.recv(), 10)
+            except (asyncio.TimeoutError, ConnectionClosed):
+                return
+            if entered != code or attempts >= 5:
+                attempts += 1
+                await socket.close(4401, "Check pairing code")
+                return
+        await session(socket)
+
+    return connect
+
+
+async def main(website=False):
+    # A browser can probe the loopback port and close it without sending a
+    # handshake while asking for permission. Keep the pairing code visible.
+    logger = logging.getLogger("websockets.server")
+    logger.addFilter(lambda record: not (record.exc_info and isinstance(record.exc_info[1], InvalidMessage)))
     sdl.SDL_SetHint(sdl.SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, b"1")
     if sdl.SDL_Init(sdl.SDL_INIT_JOYSTICK | sdl.SDL_INIT_HAPTIC) < 0:
         raise RuntimeError(sdl.SDL_GetError())
     sdl.SDL_JoystickEventState(sdl.SDL_IGNORE)
     try:
-        async with serve(session, "127.0.0.1", 9899, origins=ORIGINS, max_size=128, compression=None):
-            print("Wheel bridge ready. Open http://localhost:9898 and select Local SDL in Wheel setup.")
+        origins = ORIGINS + SITES if website else ORIGINS
+        code = f"{secrets.randbelow(1000000):06d}" if website else None
+        handler = website_handler(code) if website else session
+        async with serve(handler, "127.0.0.1", 9899, origins=origins, max_size=128, compression=None):
+            if website:
+                print(f"\nRALLYE 98  /  FFB pairing code    {code}\n")
+                print("Return to the Rallye 98 site and enter this code in FFB Setup.")
+                print("Keep this window open while playing. Press Ctrl+C to stop.")
+            else:
+                print("Wheel bridge ready. Open http://localhost:9898 and select Local SDL in Wheel setup.")
             await asyncio.Future()
     finally:
         sdl.SDL_Quit()
@@ -139,6 +178,8 @@ async def main():
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        asyncio.run(main("--website" in sys.argv))
     except KeyboardInterrupt:
         pass
+    except OSError as error:
+        raise SystemExit(f"Cannot open the local wheel port. Is another copy already running?\n{error}")

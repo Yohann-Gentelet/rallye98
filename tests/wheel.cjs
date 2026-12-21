@@ -9,12 +9,13 @@ class Bridge {
     socket = this;
     this.readyState = 1;
   }
-  send(text) { this.request = JSON.parse(text); }
+  send(text) { this.request = text.startsWith('[') ? JSON.parse(text) : text; }
   close() { this.readyState = 3; }
   reply(devices, state = 'idle') { this.onmessage({ data: JSON.stringify({ devices, state }) }); }
 }
+const location = { origin: 'http://localhost:9898' };
 const { wheelInputs, steeringForce, spawn, drive, setup } = Function('location', 'WebSocket', 'performance',
-  src + ';return {wheelInputs,steeringForce,spawn,drive,setup}')({ origin: 'http://localhost:9898' }, Bridge, { now: () => now });
+  src + ';return {wheelInputs,steeringForce,spawn,drive,setup}')(location, Bridge, { now: () => now });
 const rim = { id: 'DD', index: 4, axes: [0], buttons: [0, 0] };
 const pedals = { id: 'USB', index: 5, axes: [0], buttons: [] };
 const w = wheelInputs();
@@ -118,3 +119,20 @@ now += 200;
 frame();
 assert(native.poll([]).lost && !native.armed && socket.readyState === 3);
 console.log('PASS tyre force, session arming, direction, pause and stale bridge cutoff');
+
+for (const origin of ['https://yohann-gentelet.github.io', 'https://rallye98.onrender.com']) {
+  location.origin = origin;
+  const hosted = wheelInputs({ source: 'local' });
+  socket = null;
+  hosted.frame(testCar, true);
+  assert.equal(socket, null);
+  hosted.bridge.pair('012345');
+  socket.onopen();
+  assert.equal(socket.request, '012345');
+  hosted.frame(testCar, true);
+  assert.deepEqual(socket.request, [null, 0]);
+  socket.reply([rim]);
+  assert.equal(hosted.bridge.status, 'CONNECTED');
+  assert(!hosted.armed);
+}
+console.log('PASS hosted helper requires pairing and starts with force off');

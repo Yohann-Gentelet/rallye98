@@ -44,6 +44,55 @@
       font: 20px monospace;
       padding: 2em;
     }
+    #ffb-open, #ffb button, #ffb a.download {
+      display: inline-block;
+      border: 0;
+      background: #ffda26;
+      color: #0b162e;
+      font: bold 15px monospace;
+      text-transform: uppercase;
+      text-decoration: none;
+      padding: 12px 18px;
+      cursor: pointer;
+    }
+    #ffb-open {
+      position: absolute;
+      top: 5%;
+      right: 3%;
+      font-size: clamp(11px, 1.15vw, 19px);
+      padding: 0.62em 1.1em;
+      background: #0b162ee8;
+      color: #ffda26;
+      border-left: 5px solid #ff3824;
+      transform: skew(-10deg);
+    }
+    #ffb-open[hidden], #ffb [hidden] { display: none; }
+    #ffb-open:hover, #ffb button:hover, #ffb a.download:hover { background: #fffdf0; color: #0b162e; }
+    #ffb {
+      margin: auto;
+      width: min(94vw, 560px);
+      max-height: 94dvh;
+      border: none;
+      border-top: 5px solid #ff3824;
+      background: #101d37;
+      color: #fffdf0;
+      padding: clamp(18px, 4vw, 32px);
+      font: 16px/1.45 system-ui, sans-serif;
+    }
+    #ffb::backdrop { background: #040a1aca; }
+    #ffb h2 { font: italic 900 29px/1.2 system-ui, sans-serif; text-transform: uppercase; }
+    #ffb h3 { margin: 22px 0 6px; color: #ffda26; font: bold 16px monospace; text-transform: uppercase; }
+    #ffb a { color: #ffda26; }
+    #ffb .downloads { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+    #ffb .downloads a { text-align: center; flex: 1 1 180px; }
+    #ffb .downloads a:last-child { background: #263d62; color: #fffdf0; }
+    #ffb .downloads a:hover { background: #fffdf0; color: #0b162e; }
+    #ffb .other { margin-top: 6px; color: #c7daee; font-size: 15px; }
+    #ffb form { display: flex; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+    #ffb input { width: 150px; background: #070e1b; border: 1px solid #abc1de; color: white; font: bold 20px monospace; letter-spacing: 5px; padding: 9px 16px; }
+    #ffb button.close { float: right; background: transparent; color: #fffdf0; font-size: 24px; padding: 0 6px; }
+    #ffb-status { color: #abc1de; margin-top: 12px; font-size: 15px; }
+    #ffb button:disabled { opacity: 0.6; cursor: wait; }
   </style>
   <main
     aria-label="Rallye 98. D-pad and Cross navigate the menus. On the grid, D-pad left and right select a car. Left stick to steer, R2 to accelerate, L2 to brake, Cross for handbrake. Options to pause."
@@ -52,8 +101,29 @@
     <canvas id="scene" width="320" height="180"></canvas>
     <canvas id="hud" width="640" height="360"></canvas>
     <canvas id="crt"></canvas>
+    <button id="ffb-open" hidden>FFB setup</button>
     <p hidden></p>
   </main>
+  <dialog id="ffb" aria-labelledby="ffb-title">
+    <button class="close" type="button" aria-label="Close setup">×</button>
+    <h2 id="ffb-title">Force feedback</h2>
+    <h3>01 / Install the wheel helper</h3>
+    <div>Install your wheel driver, then download and extract the entire ZIP.</div>
+    <div class="downloads">
+      <a class="download" href="./rallye98-ffb-windows-x64.zip" download>Windows x64 ↓</a>
+      <a class="download" href="./rallye98-ffb.zip" download>Mac / Linux ↓</a>
+    </div>
+    <div><strong>Windows</strong> · Double-click <strong>Start Windows.cmd</strong>. The helper includes its own Python runtime.</div>
+    <div class="other"><strong>Mac / Linux</strong> · With <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">Python 3.9+</a>, open <strong>Start Mac.command</strong> or run <code>python3 start.py</code> on Linux. First launch needs internet access.</div>
+    <h3>02 / Connect your rig</h3>
+    <div>Keep the helper window open while playing.</div>
+    <div id="ffb-prompt"></div>
+    <form>
+      <input id="ffb-code" aria-label="Six-digit pairing code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="off" required />
+      <button type="submit">Connect</button>
+    </form>
+    <div id="ffb-status" role="status"></div>
+  </dialog>
   <script>
     window.onerror = function (m) {
       const p = document.querySelector('p');
@@ -98,6 +168,7 @@
   <script src="livery.js"></script>
   <script src="haptics.js"></script>
   <script src="wheel.js"></script>
+  <script src="ffb.js"></script>
   <script src="lightbar.js"></script>
   <script src="engine.js"></script>
   <script src="tyres.js"></script>

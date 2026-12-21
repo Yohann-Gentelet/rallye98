@@ -2,12 +2,30 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from tools import wheel
 
 
 class NativeWheel(unittest.IsolatedAsyncioTestCase):
+    async def test_website_pairing(self):
+        connect = wheel.website_handler("012345")
+        socket = AsyncMock()
+        socket.request.headers = {"Origin": wheel.SITES[0]}
+        with patch.object(wheel, "session", new_callable=AsyncMock) as session:
+            socket.recv.return_value = "654321"
+            await connect(socket)
+            session.assert_not_awaited()
+            self.assertEqual(socket.close.call_args.args[0], 4401)
+            socket.recv.return_value = "012345"
+            await connect(socket)
+            session.assert_awaited_once_with(socket)
+            socket.recv.return_value = "654321"
+            for _ in range(5):
+                await connect(socket)
+            self.assertEqual(socket.close.call_args.args[0], 4403)
+            session.assert_awaited_once()
+
     def test_virtual_input(self):
         sdl = wheel.sdl
         self.assertEqual(sdl.SDL_Init(sdl.SDL_INIT_JOYSTICK), 0)
