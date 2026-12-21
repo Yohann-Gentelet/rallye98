@@ -41,6 +41,27 @@ const path = require('node:path');
       if (screen !== 'menu' || race.phase !== 'ready') throw Error('main menu on a plain launch');
       console.log('PASS main menu on a plain launch');
     });
+    // A real Enter used to open the dialog and click its newly focused Close
+    // button in the same event. Calling command() alone misses that default.
+    await page.evaluate(() => {
+      screen = 'options';
+      openPage('force');
+      selection = panelRows().findIndex((row) => row[3]?.page === 'installer');
+      window.nextFrame(performance.now() + 16);
+    });
+    await page.keyboard.press('Enter');
+    if (!(await page.$eval('#ffb', (d) => d.open))) throw Error('Enter on FFB helper');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowDown');
+    await page.setViewport({ width: 1000, height: 750 });
+    const area = await page.$eval('main', (el) => el.getBoundingClientRect().toJSON());
+    await page.mouse.click(area.left + area.width * 190 / 960, area.top + area.height * 260 / 540);
+    await page.evaluate(() => {
+      if (selection !== 0 || !ffbSetup.active) throw Error('click on unselected FFB helper row');
+      console.log('PASS FFB helper opens with Enter and a scaled canvas click');
+    });
+    await page.keyboard.press('Escape');
+    await page.setViewport({ width: 1280, height: 720 });
     await page.goto(base + '?seed=1');
     await page.mouse.click(100, 100);
     await page.evaluate(() => {

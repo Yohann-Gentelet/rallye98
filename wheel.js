@@ -311,6 +311,7 @@ function wheelPanel() {
   rect(ui, ink, 552, 104, 315, 339);
   rows.forEach(([label, value, , extra], i) => {
     const on = i === selection, y = 105 + i * 24;
+    if (extra?.page === 'installer') ffbSetup.positionRow(86, y - 1, 446, 24);
     const color = on ? ink : cream;
     if (on) ribbon(86, y - 1, 438, 23, gold);
     type(label, 103, y + 17, 15, color);

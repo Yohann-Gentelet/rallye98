@@ -67,6 +67,15 @@
       transform: skew(-10deg);
     }
     #ffb-open[hidden], #ffb [hidden] { display: none; }
+    /* The wheel panel draws the label and selection on the HUD canvas. */
+    #ffb-install {
+      position: absolute;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      cursor: pointer;
+    }
+    #ffb-install:hover, #ffb-install:focus-visible { outline: 2px solid #ffda26; }
     #ffb-open:hover, #ffb button:hover, #ffb a.download:hover { background: #fffdf0; color: #0b162e; }
     #ffb {
       margin: auto;
@@ -102,6 +111,7 @@
     <canvas id="hud" width="640" height="360"></canvas>
     <canvas id="crt"></canvas>
     <button id="ffb-open" hidden>FFB setup</button>
+    <button id="ffb-install" aria-label="Install or pair FFB helper" hidden></button>
     <p hidden></p>
   </main>
   <dialog id="ffb" aria-labelledby="ffb-title">

@@ -4,6 +4,7 @@
 function forceFeedbackSetup() {
   const dialog = document.querySelector('#ffb');
   const button = document.querySelector('#ffb-open');
+  const install = document.querySelector('#ffb-install');
   const form = dialog.querySelector('form');
   const submit = form.querySelector('button');
   const code = dialog.querySelector('input');
@@ -24,12 +25,13 @@ function forceFeedbackSetup() {
     'CONNECTED': 'Connected. Bind steering in Wheel setup before arming force feedback.',
     'NO CONSTANT FORCE': 'Connected for inputs. The driver could not start force feedback.',
   };
-  let previousStatus, originalSource, connecting = false;
+  let previousStatus, originalSource, connecting = false, rowY;
   function connected() {
     return bridge.status === 'CONNECTED' || bridge.status === 'NO CONSTANT FORCE';
   }
   function refresh() {
     button.hidden = screen !== 'menu';
+    install.hidden = panelPage !== 'force' || !(screen === 'options' || paused);
     if (!dialog.open || previousStatus === bridge.status) return;
     previousStatus = bridge.status;
     submit.disabled = bridge.status === 'CONNECTING';
@@ -44,6 +46,9 @@ function forceFeedbackSetup() {
   }
   function open() {
     wheel.disarm();
+    // Let Escape restore keyboard navigation to the game.
+    button.blur();
+    install.blur();
     originalSource = options.source;
     previousStatus = null;
     connecting = false;
@@ -68,9 +73,21 @@ function forceFeedbackSetup() {
   };
   dialog.onclose = () => {
     if (connecting) options.source = originalSource;
-    button.blur();
   };
-  button.onclick = open;
+  // Match the drawn row even when the game is scaled or letterboxed.
+  function positionRow(x, y, width, height) {
+    if (rowY === y) return;
+    rowY = y;
+    install.style.left = (x / 960 * 100) + '%';
+    install.style.top = (y / 540 * 100) + '%';
+    install.style.width = (width / 960 * 100) + '%';
+    install.style.height = (height / 540 * 100) + '%';
+  }
+  button.onclick = install.onclick = open;
   dialog.querySelector('.close').onclick = () => dialog.close();
-  return { open, refresh, get active() { return dialog.open; } };
+  return {
+    open, refresh, positionRow,
+    handles(target) { return dialog.open || target === button || target === install; },
+    get active() { return dialog.open; },
+  };
 }

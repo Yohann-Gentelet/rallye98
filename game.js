@@ -865,9 +865,10 @@ const binds = {
   ArrowRight: 'right',
 };
 window.onkeydown = (e) => {
-  if (ffbSetup.active || e.target.id === 'ffb-open') return;
+  if (ffbSetup.handles(e.target)) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+  // Enter can transfer focus into the FFB dialog. Don't also activate its Close button.
+  if (e.code.startsWith('Arrow') || e.code === 'Space' || e.code === 'Enter') e.preventDefault();
   if (e.repeat) return;
   padMode = false;
   if (wheel.capture) {
@@ -916,7 +917,7 @@ function debugKey(code) {
 }
 window.onkeyup = (e) => keys.delete(e.code);
 window.onpointerdown = (event) => {
-  if (ffbSetup.active || event.target.id === 'ffb-open') return;
+  if (ffbSetup.handles(event.target)) return;
   enableAudio();
   // A click is the gesture WebHID needs to ask for the DualSense lightbar.
   const pads = Array.from(navigator.getGamepads?.() || []);
