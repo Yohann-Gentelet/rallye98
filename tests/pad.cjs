@@ -146,7 +146,11 @@ const path = require('node:path');
           ),
         'Cross locks just the rear tyres',
       );
-      ok(car.turn > turn && car.yaw - car.course > 0.045, 'rear lock increases rotation during turn-in');
+      ok(car.turn > turn, 'rear lock increases rotation during turn-in');
+      // The stiffer tyres take slightly longer to build body slip. Check
+      // the slide after 0.30 s, keeping the lock and yaw checks at 0.25 s.
+      ticks(6);
+      ok(wrap(car.yaw - car.course) > 0.045, 'holding the handbrake starts a slide');
       const buzz = () => (vibrate(performance.now()), rumbles.at(-1));
       for (let i = 0; i < 30 && rumble.slide(car) < 0.1; i++) ticks(1);
       ok(buzz()?.weakMagnitude > 0.2, 'a slide rumbles the weak motor');
@@ -356,10 +360,17 @@ const path = require('node:path');
     await page.keyboard.press('n');
     await page.evaluate(() => {
       if (race.phase !== 'ready' || race.best) throw Error('new keyboard stage');
+      openSetup('grid');
+      selection = panelRows().findIndex(([label]) => label === 'Car damage');
+      if (panelRows()[selection][1] !== 'ON') throw Error('damage default');
+      command('left');
+      if (setup.damage || panelRows()[selection][1] !== 'OFF') throw Error('disable damage');
       paint();
     });
     await page.goto(base + '?practice');
     await page.evaluate(() => {
+      if (setup.damage !== false) throw Error('damage preference was not saved');
+      console.log('PASS car damage toggle and saved preference');
       pad.connected = false;
       const [rim, pedals, shifter, lever] = ['Simagic', 'USB pedals', 'SHH', 'Handbrake'].map((id, i) => ({
         index: i + 2, id, connected: true, axes: [0, 1], buttons: [{ value: 0 }],

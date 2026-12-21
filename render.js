@@ -65,7 +65,7 @@ function createRenderer(scene, atlas) {
     uniform mat3 view,model;
     uniform vec3 eye,origin;
     uniform float lens;
-    uniform vec4 wear;
+    uniform vec4 wear,tyreFlex;
     uniform vec3 leftSide,rightSide;
     uniform float dirt,damaged;
     varying vec3 color,uv,spot;
@@ -74,6 +74,15 @@ function createRenderer(scene, atlas) {
       // Cosmetic damage: crumple the nose, tail or flanks of a car mesh.
       vec3 q=position;
       float shade=1.;
+      // Spin first so the footprint stays on the ground. Only the rubber
+      // outside the bead moves relative to the hub.
+      if(tyreFlex.x!=0. || tyreFlex.y>0.){
+        float s=sin(tyreFlex.x), c=cos(tyreFlex.x);
+        q.yz=mat2(c,s,-s,c)*q.yz;
+        float tread=smoothstep(.26,.326,length(q.yz))*smoothstep(.18,.31,-q.y);
+        q.xz+=tread*(tyreFlex.zw+vec2(sign(q.x)*tyreFlex.y*.42,0.));
+        q.y=max(q.y,tyreFlex.y-.326);
+      }
       if(damaged>.5){
         // Sample the undamaged shell so trim, lamps and body share folds.
         vec2 ends=mix(wear.xy,wear.zw,smoothstep(-.65,.65,q.x));
@@ -206,6 +215,7 @@ function createRenderer(scene, atlas) {
     'emit',
     'beam',
     'wear',
+    'tyreFlex',
     'leftSide',
     'rightSide',
     'dirt',
@@ -285,6 +295,8 @@ function createRenderer(scene, atlas) {
     range: (near, far) => g.uniform2f(loc.range, near, far),
     mud: (color) => g.uniform3fv(loc.mud, color),
     emit: (amount) => g.uniform1f(loc.emit, amount),
+    tyreFlex: (spin = 0, squash = 0, side = 0, along = 0) =>
+      g.uniform4f(loc.tyreFlex, spin % TAU, squash, side, along),
     wear: (state) => {
       const d = state?.dent;
       g.uniform1f(loc.dirt, state?.dirt ?? 0);

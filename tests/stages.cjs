@@ -20,12 +20,14 @@ const {
   checkRoute,
   drive,
   resetOnRoad,
+  setup,
+  repairCar,
   dentBody,
   stageCollision,
   upcoming,
 } = Function(
   src +
-    ';return {nextCall,callFor,phrasing,voiceClips,setCar:id=>chassis=cars.find(c=>c.id===id),select:s=>road=s,buildStage,startCar,startClock,tickSpecial,wrap,clamp,checkRoute,drive,resetOnRoad,dentBody,stageCollision,upcoming}',
+    ';return {nextCall,callFor,phrasing,voiceClips,setCar:id=>chassis=cars.find(c=>c.id===id),select:s=>road=s,buildStage,startCar,startClock,tickSpecial,wrap,clamp,checkRoute,drive,resetOnRoad,setup,repairCar,dentBody,stageCollision,upcoming}',
 )();
 const model = process.argv[3] || '206';
 assert(setCar(model));
@@ -66,9 +68,27 @@ c.z = tree.z;
 c.course = c.yaw = (toward * Math.PI) / 2;
 c.speed = 20;
 c.near = a.nearest(c.x, c.z);
+const protectedCar = structuredClone(c);
 stageCollision(c, clock);
 assert(c.speed < 1e-8 && clock.impact > 0 && clock.penalty === 0);
 assert(clock.dent[0] > 0.8 && clock.dent[2] > 0.8, 'a direct tree hit crushes both halves of the nose');
+{
+  setup.damage = false;
+  const clean = startClock();
+  stageCollision(protectedCar, clean);
+  assert.equal(protectedCar.speed, c.speed, 'disabling damage keeps the collision response');
+  assert.equal(clean.knock, clock.knock);
+  assert(!clean.dent.some(Boolean) && !clean.damageLog.length);
+  assert(protectedCar.lights.front.every(Boolean) && protectedCar.wheels.every((w) => !w.damage));
+  assert(!Object.values(protectedCar.parts).some(Boolean));
+  clock.time = 2;
+  repairCar(c, clock);
+  assert.deepEqual(c, protectedCar, 'repair leaves position and motion intact');
+  assert(clock.damageLog[0].dent[0] > 0.8 && !clock.damageLog[0].lights.front[0]);
+  assert.equal(clock.damageLog[1].time, 2);
+  assert(!clock.damageLog[1].dent.some(Boolean) && clock.damageLog[1].lights.front.every(Boolean));
+  setup.damage = true;
+}
 {
   const side = startClock();
   const body = { yaw: Math.PI / 2, lights: { front: [true, true], rear: [true, true] } };

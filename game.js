@@ -78,6 +78,7 @@ setup.speedLock = save.opts.speedLock ?? true;
 setup.manual = save.opts.manual ?? false;
 setup.tc = tcNames[save.opts.tc] ? save.opts.tc : 0;
 setup.abs = save.opts.abs ?? false;
+setup.damage = save.opts.damage ?? true;
 // Tyres: the saved setup, or ?tyre=snow in a link.
 setup.tyre = tyres.find((t) => t.id === (query.get('tyre') ?? save.opts.tyre))?.id ?? 'auto';
 // Workshop tunes, one per car, saved with the options. The daily special is
@@ -437,6 +438,7 @@ function storeOptions() {
     tyre: setup.tyre,
     tc: setup.tc,
     abs: setup.abs,
+    damage: setup.damage,
     muted,
     music: musicMode,
     vibration,
@@ -607,6 +609,18 @@ function panelRows() {
         setup.assist ? 'ON' : 'OFF',
         () => (setup.assist = !setup.assist),
         { note: setup.assist ? 'IN A SLIDE THE STICK STEERS EITHER SIDE OF THE ROAD AHEAD' : 'THE STICK IS THE STEERING WHEEL AND NOTHING ELSE' },
+      ],
+      [
+        'Car damage',
+        setup.damage ? 'ON' : 'OFF',
+        () => {
+          setup.damage = !setup.damage;
+          if (!setup.damage) {
+            repairCar(car, race);
+            noticeTime = 0;
+          }
+        },
+        { note: setup.damage ? 'SWITCH OFF TO REPAIR THE CAR AND PREVENT DAMAGE' : 'IMPACTS STILL SLOW THE CAR DOWN' },
       ],
     ];
   }

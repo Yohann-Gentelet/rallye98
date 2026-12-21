@@ -27,6 +27,7 @@ const debugHeader = [
       (f) => n + '_' + f,
     ),
   ),
+  ...debugWheels.flatMap((n) => [n + '_squash_mm', n + '_flex_side_mm', n + '_flex_forward_mm']),
 ];
 const debugCol = Object.fromEntries(debugHeader.map((n, i) => [n, i]));
 const deg = 180 / PI;
@@ -116,6 +117,7 @@ function debugSample(c, controls, dt) {
     const s = wheelState(c, w);
     row.push(w.normal, w.longitudinal, w.lateral, s.hold, s.use, s.alpha * deg, s.kappa, s.roll * 3.6, w.sliding || 0, w.grass);
   }
+  for (const w of c.wheels) row.push(w.squash * 1000, w.flexX * 1000, w.flexZ * 1000);
   debugLog.rows.push(row);
   if (debugLog.rows.length > 1800) debugLog.rows.shift();
 }
@@ -222,9 +224,9 @@ function worldArrows(c, states, view) {
 function schematic(c, states, cx, cy) {
   const S = 44,
     { mass, track, wheelbase } = chassis;
-  rect(ui, dbg.panel, cx - 122, cy - 114, 244, 226);
-  mono('TYRES', cx - 114, cy - 99, gold, 'left', 11);
-  mono(layout + '  ' + tyre.name, cx + 114, cy - 99, dbg.dim, 'right', 10);
+  rect(ui, dbg.panel, cx - 156, cy - 114, 312, 226);
+  mono('TYRES', cx - 148, cy - 99, gold, 'left', 11);
+  mono(layout + '  ' + tyre.name, cx + 148, cy - 99, dbg.dim, 'right', 10);
   // Pixels per newton, so a tyre at its static load on the road has a 22 px circle.
   const reference = ((mass * gravity) / 4) * roadFriction(tyre, road),
     F = 22 / reference;
@@ -284,14 +286,15 @@ function schematic(c, states, cx, cy) {
     }
     arrow(0, 0, clamp(s.fx * F, -42, 42), clamp(-s.fz * F, -42, 42), color, 2.5);
     const side = w.side,
-      tx = side * 30,
+      tx = side * 78 - x,
       align = side < 0 ? 'right' : 'left',
-      ty = w.front ? -22 : -14;
+      ty = (w.front ? -76 : 30) - y;
     mono(Math.round(s.use * 100) + '%', tx, ty, color, align, 13);
     mono((w.normal / 1000).toFixed(1) + 'kN ' + signed(-(w.ride || 0) * 1000, 0) + 'mm', tx, ty + 12, cream, align, 10);
     mono('α' + signed(s.alpha * deg), tx, ty + 23, cream, align, 10);
     mono('κ' + signed(clamp(s.kappa, -9.99, 9.99) * 100, 0) + '%', tx, ty + 34, cream, align, 10);
-    mono(s.state, tx, ty + 45, s.state === 'GRIP' ? dbg.good : s.state === 'VERGE' ? gold : hot, align, 10);
+    mono('FLEX ' + Math.round(w.squash * 1000) + 'mm', tx, ty + 45, cream, align, 10);
+    mono(s.state, tx, ty + 56, s.state === 'GRIP' ? dbg.good : s.state === 'VERGE' ? gold : hot, align, 10);
     ui.restore();
   });
   // Centre of mass: travel, acceleration and yaw rate.
@@ -437,7 +440,7 @@ function telemetry(c, view) {
   const states = c.wheels.map((w) => wheelState(c, w));
   ui.save();
   worldArrows(c, states, view);
-  schematic(c, states, 830, 260);
+  schematic(c, states, 796, 260);
   const y = readout(c, states, 10, 92) + 4;
   ggDiagram(c, 10, y, 96);
   strip(110, y, 162, 96);

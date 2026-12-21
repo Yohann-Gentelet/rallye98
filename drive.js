@@ -102,7 +102,7 @@ const maxLock = 0.52;
 // travel of the stick stays inside the angles at which the front tyres work.
 // `tc` is the traction control: 0 for none, or an index into `tcSlip`. `abs`
 // fits the anti-lock brakes.
-const setup = { sensitivity: 1, deadzone: 0.09, tyre: 'auto', assist: true, manual: false, speedLock: true, tc: 0, abs: false };
+const setup = { sensitivity: 1, deadzone: 0.09, tyre: 'auto', assist: true, manual: false, speedLock: true, tc: 0, abs: false, damage: true };
 // Traction control and anti-lock brakes work as the hardware does: a speed
 // sensor at each wheel is compared with the road passing under it, and the
 // only things they can do are cut engine torque and let brake pressure out
@@ -448,6 +448,8 @@ const surfaces = {
   TARMAC: { shear: Infinity, slide: 0.8, drag: 0, rough: 0.002 },
   VERGE: { shear: 1.5e5, slide: 0.92, drag: 0.13, rough: 0.025 },
 };
+const vergeGrip = 0.54,
+  lateralStiffness = 1.15;
 // Shape of the ground under a wheel, from -1 to 1: swells 2 to 7 m long that
 // differ from one wheel track to the other. The surface gives their height.
 const relief = (x, z) =>
@@ -552,6 +554,21 @@ function fit() {
   rig = build(chassis, setup.stock ? {} : tunes[chassis.id]);
 }
 
+// Radial spring in N/m at nominal pressure. The sidewall bottoms out
+// just short of the rim. Use the chord of the flattened tread to scale
+// patch renewal relative to a 3 kN load. Keep the rolling radius for gearing.
+const radialRate = 200000,
+  maxSquash = 0.06;
+function tyreHardness(w) {
+  return w.pressure * (0.3 + 0.7 * w.air);
+}
+function tyreSquash(w, hard = tyreHardness(w)) {
+  return min(maxSquash, w.normal / (radialRate * hard));
+}
+function patchLength(radius, squash) {
+  return 2 * Math.sqrt(squash * (2 * radius - squash));
+}
+
 function spawn(x = 0, z = 0, yaw = 0) {
   fit();
   const cgOffset = (rig.frontShare - 0.5) * rig.wheelbase;
@@ -569,16 +586,7 @@ function spawn(x = 0, z = 0, yaw = 0) {
         // Inflation relative to the tyre's nominal pressure.
         pressure: axle > 0 ? rig.pressFront : rig.pressRear,
         angle: toe,
-        // Crash damage to this corner, each from 0 to 1: how far the upright
-        // and arms are bent, the damping its damper has lost and the braking
-        // its brake has lost.
-        damage: 0,
-        damper: 0,
-        brakeLoss: 0,
-        // Air left in the tyre as a share of what it was inflated to, and the
-        // share a puncture lets out each second.
-        air: 1,
-        leak: 0,
+        ...freshCorner(),
         spin: 0,
         // Angular velocity in rad/s. Unset until the first tick, when the
         // wheel is found rolling at the speed of the road under it.
@@ -586,6 +594,9 @@ function spawn(x = 0, z = 0, yaw = 0) {
         // Stretch of the tyre between rim and contact patch, in metres.
         dx: 0,
         dy: 0,
+        // Movement of the rubber alone, excluding shear of loose ground.
+        flexX: 0,
+        flexZ: 0,
         sliding: 0,
         locked: false,
         // Share of the pedal's brake pressure the anti-lock valve lets through.
@@ -608,22 +619,13 @@ function spawn(x = 0, z = 0, yaw = 0) {
         longitudinal: 0,
       });
     }
+  for (const w of wheels) w.squash = tyreSquash(w);
   return {
     x,
     z,
     yaw,
     cgOffset,
-    // Crash damage to the mechanical parts, each from 0 (sound) to 1.
-    parts: freshParts(),
-    // Forward gears the box can no longer select.
-    lostGears: [],
-    // Which lamps still work, left then right.
-    lights: { front: [true, true], rear: [true, true] },
-    // Share of the engine's cycles in which a cylinder fails to fire.
-    misfire: 0,
-    // Coolant left as a share of a full system, and its temperature in °C.
-    coolant: 1,
-    temp: 88,
+    ...freshCondition(),
     // Crank angle in rad, which times a damaged engine's misfires.
     crank: 0,
     course: yaw,
@@ -1192,7 +1194,22 @@ function suspend(c, forceX, forceZ, h) {
 //   exhaust   crushed: back pressure costs power at high revs and spool
 // Each wheel has its own: bent suspension, a punctured tyre, a blown damper
 // and a damaged brake.
-const freshParts = () => ({ radiator: 0, turbo: 0, engine: 0, gearbox: 0, exhaust: 0 });
+const freshCorner = () => ({
+  // How far the upright and arms are bent, and damping and braking lost.
+  damage: 0, damper: 0, brakeLoss: 0,
+  // Air left in the tyre and the share a puncture lets out each second.
+  air: 1, leak: 0,
+});
+const freshCondition = () => ({
+  parts: { radiator: 0, turbo: 0, engine: 0, gearbox: 0, exhaust: 0 },
+  lostGears: [],
+  lights: { front: [true, true], rear: [true, true] },
+  // Share of the engine's cycles in which a cylinder fails to fire.
+  misfire: 0,
+  // Coolant left as a share of a full system, and its temperature in °C.
+  coolant: 1,
+  temp: 88,
+});
 // Move the condition of one car onto another: a recovery does not repair it.
 function carryDamage(from, to) {
   to.parts = { ...from.parts };
@@ -1233,6 +1250,7 @@ const ambient = 20,
 // Cooling, over one tick. `load` is the power the engine is making as a
 // share of its peak.
 function cool(c, load, dt) {
+  if (!setup.damage) return;
   const p = c.parts;
   // A holed radiator empties in half a minute, a weeping one over a stage.
   c.coolant = max(0, c.coolant - (p.radiator / 30) * dt);
@@ -1396,6 +1414,7 @@ function drive(c, input, dt) {
   const steerAngle = mix(c.centre, Math.sign(c.steer) * c.lock, abs(c.steer));
   const kind = surfaces[surfaceOf(road)],
     friction = roadFriction(tyre, road),
+    referencePatch = patchLength(radius, 3000 / radialRate),
     quarter = (mass * gravity) / 4;
   let shaftSpeed = 0;
   for (const w of c.wheels) {
@@ -1420,17 +1439,19 @@ function drive(c, input, dt) {
     // stiffer, it renews its patch sooner and it rolls more freely.
     // A tyre that has lost its air is that much softer again, and below half
     // its pressure the carcass folds and the car comes down onto the rim.
-    const hard = (w.pressure ?? 1) * (0.3 + 0.7 * w.air),
+    const hard = tyreHardness(w),
       flat = clamp(1 - w.air / 0.5, 0, 1),
       patch = (hard > 1 ? 1 - 0.35 * (hard - 1) : 1 + 0.1 * (1 - hard)) * (1 - 0.55 * flat);
-    w.capacity = w.normal * loadFactor * patch * mix(friction, 0.4 * (road.grip ?? 1) * tyre.verge, w.grass);
+    w.capacity = w.normal * loadFactor * patch * mix(friction, vergeGrip * (road.grip ?? 1) * tyre.verge, w.grass);
     w.slideRatio = mix(kind.slide, surfaces.VERGE.slide, w.grass);
     // Tyre and ground deform in series.
     const shear = 1 / mix(1 / kind.shear, 1 / surfaces.VERGE.shear, w.grass);
     w.kx = 1 / (1 / (tyre.kx * hard) + 1 / shear);
-    w.ky = 1 / (1 / (tyre.ky * hard) + 1 / shear);
-    // A heavier load lengthens the patch, so it takes longer to renew.
-    w.relax = (tyre.relax / hard) * Math.sqrt(max(0.15, w.normal / 3000));
+    w.ky = lateralStiffness / (1 / (tyre.ky * hard) + 1 / shear);
+    // Pressure shortens the footprint and stiffens the carcass. Keep a
+    // finite renewal distance even as the last bit of load comes off.
+    const footprint = patchLength(radius, tyreSquash(w, hard)) / referencePatch;
+    w.relax = tyre.relax * max(Math.sqrt(0.15), footprint) / Math.sqrt(hard);
     // Slip, as a share of its speed, at which this tyre's patch lets go.
     w.peak = w.capacity / (w.kx * w.relax);
     w.resistance = w.normal * radius * (tyre.rolling / hard + mix(kind.drag, surfaces.VERGE.drag, w.grass));
@@ -1753,6 +1774,14 @@ function drive(c, input, dt) {
     c.course = c.yaw;
     for (const w of c.wheels) w.omega = w.dx = w.dy = w.sliding = 0;
   } else c.course = wrap(c.yaw + atan2(sign * lateral, sign * forward));
+  for (const w of c.wheels) {
+    // Split the patch displacement between tread and ground in proportion
+    // to their compliance. Only the tread follows the wheel mesh.
+    const hard = tyreHardness(w);
+    w.squash = tyreSquash(w, hard);
+    w.flexX = w.normal ? w.dy * w.ky / (lateralStiffness * tyre.ky * hard) : 0;
+    w.flexZ = w.normal ? w.dx * w.kx / (tyre.kx * hard) : 0;
+  }
   c.rpm = smooth(c.rpm, clamp(engineSpeed / rads, idle, redline + 300), 14, dt);
   cool(c, work / substeps / (rig.power * rig.mass), dt);
   spool(c, clamp(engineSpeed / rads, idle, redline), throttle * clamp((redline + 150 - engineSpeed / rads) / 150, 0, 1), !declutched, dt);

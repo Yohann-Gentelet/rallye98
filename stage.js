@@ -1113,9 +1113,28 @@ function hullTouch(c, obj) {
   if (d < obj.radius + 0.88) return { nx: x / d, nz: z / d, along: t, depth: obj.radius + 0.88 - d };
   return null;
 }
+// Replays need both the impacts and the moment the driver switched damage off.
+function logDamage(c, clock) {
+  clock.damageLog.push({
+    time: clock.time,
+    dent: clock.dent.slice(),
+    lights: { front: c.lights.front.slice(), rear: c.lights.rear.slice() },
+  });
+}
+function repairCar(c, clock) {
+  Object.assign(c, freshCondition());
+  for (const w of c.wheels) Object.assign(w, freshCorner());
+  if (!clock) return; // Practice loop.
+  clock.news.length = 0;
+  clock.newsWait = 0;
+  clock.told = {};
+  clock.dent.fill(0);
+  if (clock.damageLog.length) logDamage(c, clock);
+}
 // The contact normal points inward. Project it onto the car's axes to
 // split a corner blow across the bumper and the adjacent wing.
 function dentBody(c, clock, nx, nz, force, along = 0, deltaV = 0) {
+  if (!setup.damage) return;
   const x = nz * sin(c.yaw) - nx * cos(c.yaw),
     z = -nx * sin(c.yaw) - nz * cos(c.yaw),
     dent = clock.dent;
@@ -1141,11 +1160,7 @@ function dentBody(c, clock, nx, nz, force, along = 0, deltaV = 0) {
       if (deltaV * reach > 5) pair[k] = false;
     });
   });
-  clock.damageLog.push({
-    time: clock.time,
-    dent: dent.slice(),
-    lights: { front: c.lights.front.slice(), rear: c.lights.rear.slice() },
-  });
+  logDamage(c, clock);
 
   // Use the speed change of this car in m/s. A glancing scrape can
   // dent sheet metal without bending the suspension or reaching the engine.
@@ -1196,6 +1211,7 @@ function dentBody(c, clock, nx, nz, force, along = 0, deltaV = 0) {
 const cornerName = (w) => (w.front ? 'FRONT ' : 'REAR ') + (w.side < 0 ? 'LEFT' : 'RIGHT'),
   gearNames = ['', '1ST', '2ND', '3RD', '4TH', '5TH', '6TH', '7TH'];
 function damageNews(c, clock, dt) {
+  if (!setup.damage) return;
   const p = c.parts,
     told = clock.told;
   // Each line is announced when it first becomes true, and again only if it

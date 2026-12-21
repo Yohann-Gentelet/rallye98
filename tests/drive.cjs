@@ -237,6 +237,26 @@ const parked = spawn();
 advance(parked, 120, {});
 assert(Math.abs(parked.heave) < 1e-9 && Math.abs(carried(parked) - 1) < 1e-9);
 assert(parked.wheels[0].normal > parked.wheels[2].normal === built().frontShare > 0.5);
+// At equal load a softer sidewall flattens more and takes longer to
+// renew the rubber in contact with the road.
+const softTyre = structuredClone(parked);
+softTyre.wheels[0].pressure = 0.8;
+advance(softTyre, 1, {});
+const [softWheel, standardWheel] = softTyre.wheels;
+assert.equal(softWheel.normal, standardWheel.normal);
+assert(softWheel.squash > standardWheel.squash && standardWheel.squash > 0);
+assert(softWheel.relax > standardWheel.relax);
+// On gravel only part of the sideways travel is tyre flex. The loose
+// surface takes up the rest. The outside tyre carries more of the load.
+const corner = branch(moving(), 60, { wheel: true, steer: 0.16, gas: 0.2 });
+const [outside, inside] = corner.wheels;
+assert(outside.squash > inside.squash && outside.squash > parked.wheels[0].squash);
+assert(outside.flexX > 0 && outside.flexX < outside.dy);
+assert(Math.abs(outside.flexZ) > 0 && Math.abs(outside.flexZ) < Math.abs(outside.dx));
+assert(Math.abs(outside.ky * (1 / tyres[0].ky + 1 / surfaces.GRAVEL.shear) - 1.15) < 1e-9);
+corner.airborne = true;
+advance(corner, 1, {});
+assert(corner.wheels.every((w) => w.squash === 0 && w.flexX === 0 && w.flexZ === 0));
 // Pushed down and let go, the body comes back up past its rest height once,
 // and the dampers settle it.
 const pushed = spawn();
@@ -387,8 +407,10 @@ for (const x of [-5.35, 5.35])
     edge.wheels.forEach((w, i) => {
       const wet = w.side === Math.sign(x) && w.front === (direction === 1);
       assert.equal(w.grass, Number(wet));
-      if (wet) assert(w.capacity < dry.wheels[i].capacity * 0.5);
-      else assert.equal(w.capacity, dry.wheels[i].capacity);
+      if (wet) {
+        const ratio = w.capacity / dry.wheels[i].capacity;
+        assert(ratio > 0.48 && ratio < 0.5, 'grass keeps just under half the grip of dry gravel');
+      } else assert.equal(w.capacity, dry.wheels[i].capacity);
     });
   }
 const edge = road.width + road.shoulder;

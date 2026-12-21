@@ -536,24 +536,27 @@ function assembleCar(render, m, lamp, wheelTile, popUps, rims = 0, ride = 0) {
   const wheel = new Mesh(),
     shadow = new Mesh(),
     white = 0xffffff;
-  for (let j = 0; j < 16; j++) {
-    const p = (i, x, r) => [x, r * sin((i * TAU) / 16), r * cos((i * TAU) / 16)];
+  // Give the tread enough vertices to sit flat through a rotation. The
+  // inner ring keeps the painted rim rigid as the sidewall flexes.
+  const segments = 32, radius = 0.326, bead = 0.26;
+  for (let j = 0; j < segments; j++) {
+    const p = (i, x, r) => [x, r * sin((i * TAU) / segments), r * cos((i * TAU) / segments)];
     wheel.quad(
-      p(j, -0.117, 0.326),
-      p(j, 0.117, 0.326),
-      p(j + 1, 0.117, 0.326),
-      p(j + 1, -0.117, 0.326),
-      j % 2 ? 0x23232c : 0x2d2c32,
+      p(j, -0.117, radius),
+      p(j, 0.117, radius),
+      p(j + 1, 0.117, radius),
+      p(j + 1, -0.117, radius),
+      j % 4 < 2 ? 0x23232c : 0x2d2c32,
     );
     for (const s of [-1, 1]) {
-      const x = s * 0.119,
-        uv = (i) => [0.5 + s * 0.498 * cos((i * TAU) / 16), 0.5 - 0.498 * sin((i * TAU) / 16)];
-      wheel.tri([x, 0, 0], p(j, x, 0.326), p(j + 1, x, 0.326), rims ? 0x191922 : white, rims ? 0 : wheelTile, [
-        0.5,
-        0.5,
-        ...uv(j),
-        ...uv(j + 1),
-      ]);
+      const x = s * 0.119, color = rims ? 0x191922 : white, tile = rims ? 0 : wheelTile;
+      const uv = ([, y, z]) => [0.5 + s * 0.498 * z / radius, 0.5 - 0.498 * y / radius];
+      const face = (a, b, c) => wheel.tri(a, b, c, color, tile, [...uv(a), ...uv(b), ...uv(c)]);
+      const a = p(j, x, bead), b = p(j + 1, x, bead),
+        outer = p(j, s * 0.117, radius), next = p(j + 1, s * 0.117, radius);
+      face([x, 0, 0], a, b);
+      face(a, outer, next);
+      face(a, next, b);
     }
   }
   if (rims) jdmRims(wheel, rims);
@@ -614,16 +617,21 @@ function assembleCar(render, m, lamp, wheelTile, popUps, rims = 0, ride = 0) {
     }
     if (wear) render.wear();
     for (const w of c.wheels) {
+      const squash = c.airborne ? 0 : w.squash;
+      render.tyreFlex(w.spin, squash, squash ? w.flexX : 0, squash ? w.flexZ : 0);
+      const cs = cos(w.angle), sn = sin(w.angle);
       render.draw(
         tyre,
         c.x + a * w.x + b * w.z,
         // A wheel at full droop hangs from the body, clear of the road.
-        c.y + chassis.radius + c.groundPitch * w.z + c.groundRoll * w.x + (w.hang || 0),
+        c.y + chassis.radius - squash + c.groundPitch * w.z + c.groundRoll * w.x + (w.hang || 0),
         c.z + a * w.z - b * w.x,
         c.yaw + w.angle,
-        -w.spin,
+        c.groundPitch * cs + c.groundRoll * sn,
+        c.groundRoll * cs - c.groundPitch * sn,
       );
     }
+    render.tyreFlex();
   };
   // A livery repaints the untextured panels. Textured ones follow the atlas.
   function repaint(mesh, buffer, paint) {
