@@ -248,7 +248,7 @@ function tuning() {
     meters = !panelPage || panelPage === 'controls',
     top0 = panelPage ? 108 : 100,
     pitch = min(29, ((meters ? 397 : 437) - top0) / rows.length);
-  rows.forEach(([s, value, , extra], i) => {
+  rows.forEach(([s, value, action, extra], i) => {
     const y = top0 + i * pitch,
       on = i === selection,
       base = y + pitch - 8;
@@ -261,9 +261,9 @@ function tuning() {
         rows[i][2]('level', step - Math.round(extra * 10));
         storeOptions();
       }, focus, ['left', 'right']);
-    } else mouse.adjust(264, y, 429, pitch, 668 - typeWidth(value + '   ›', 16), focus);
+    } else if (action) mouse.adjust(264, y, 429, pitch, 668 - typeWidth(value + '   ›', 16), focus);
     if (on) ribbon(264, y, 421, min(27, pitch - 1), gold);
-    const color = on ? ink : cream;
+    const color = on ? ink : action ? cream : '#9fb0c9';
     // Rows with a value beside them drop to small print on the stage grid.
     type(s, lowres ? 276 : 285, base, lowres && panelPage ? 17 : 18, color);
     if (extra?.page) type('›', 668, base, 18, color, 'right', true);
@@ -274,7 +274,7 @@ function tuning() {
         rect(ui, k < Math.round(extra * 10) ? color : on ? 'rgba(16,29,55,.28)' : '#47516a', 550 + k * 10, base - 12, 7, 12);
       type('‹', 541, base, 16, color, 'right');
       type(value, 520, base, 16, color, 'right');
-    } else if (value) type('‹   ' + value + '   ›', 668, base, 16, color, 'right');
+    } else if (value) type(action ? '‹   ' + value + '   ›' : value, 668, base, 16, color, 'right');
   });
   const note = rows[selection]?.[3]?.note;
   if (note) wrapText(note, 12, 400).forEach((line, i) => type(line, 480, 424 + i * 16, 12, '#c7daee', 'center'));

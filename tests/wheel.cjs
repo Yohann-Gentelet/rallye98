@@ -20,6 +20,21 @@ const rim = { id: 'DD', index: 4, axes: [0], buttons: [0, 0] };
 const pedals = { id: 'USB', index: 5, axes: [0], buttons: [] };
 const w = wheelInputs();
 const read = () => w.poll([rim, pedals]);
+// Even old profiles with a large centre dead zone should respond to the
+// first step from rest, with independent travel on each side.
+for (const sign of [-1, 1]) {
+  const steer = { key: 'DD#0', index: 0, axis: true, rest: 0.125, span: sign * 0.5, left: -sign * 0.75 };
+  const calibrated = wheelInputs({ centre: 0.2, browser: { steer } });
+  for (const n of [-1, -1 / 4096, 0, 1 / 4096, 1]) {
+    rim.axes[0] = steer.rest + Math.abs(n) * (n < 0 ? steer.left : steer.span);
+    assert.equal(calibrated.poll([rim]).steer, n);
+  }
+  assert(calibrated.steering);
+  calibrated.poll([]);
+  assert(!calibrated.steering);
+}
+rim.axes[0] = 0;
+console.log('PASS direct steering with legacy settings, reversed axes and asymmetric calibration');
 read();
 for (const [action, direction] of [['brake', -1], ['gas', 1]]) {
   w.begin(action);
@@ -102,6 +117,11 @@ for (const n of [-0.75, 0.8, 0]) {
   sample();
 }
 assert.deepEqual(socket.request, [null, 0]);
+rim.axes[0] = -0.75 / 4096;
+frame();
+sample();
+assert.equal(native.value('steer'), 1 / 4096);
+rim.axes[0] = 0;
 native.arm();
 frame();
 assert.deepEqual(socket.request, [4, 0]);

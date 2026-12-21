@@ -562,6 +562,9 @@ const panelPages = {
 };
 function panelRows() {
   const percent = (v) => Math.round(v * 100) + '%';
+  // Show the wheel's effective settings without overwriting the player's
+  // stick preferences. Menu arrow keys must not switch these back on.
+  const usingWheel = wheel.steering;
   const back = ['Back', null, (k) => k === 'accept' && closePage()];
   const page = (id) => [panelPages[id], null, (k) => k === 'accept' && openPage(id), { page: id }];
   const cycle = (value, d, n) => (value + (d || 1) + n) % n;
@@ -599,7 +602,7 @@ function panelRows() {
             : 'A HARD PEDAL LOCKS THE WHEELS, AND LOCKED FRONTS DO NOT STEER',
         },
       ],
-      [
+      usingWheel ? ['Countersteer assist', 'OFF', null, { note: 'WHEEL STEERING IS DIRECT' }] : [
         'Countersteer assist',
         setup.assist ? 'ON' : 'OFF',
         () => (setup.assist = !setup.assist),
@@ -644,8 +647,10 @@ function panelRows() {
         percent(setup.sensitivity),
         (k, d) => (setup.sensitivity = clamp(setup.sensitivity + d * 0.05, 0.5, 1.5)),
       ],
-      ['Stick dead zone', percent(setup.deadzone), (k, d) => (setup.deadzone = clamp(setup.deadzone + d * 0.01, 0.01, 0.3))],
-      ['Steering lock', setup.speedLock ? 'BY SPEED' : 'FULL', () => (setup.speedLock = !setup.speedLock)],
+      usingWheel ? ['Stick dead zone', '0%', null] :
+        ['Stick dead zone', percent(setup.deadzone), (k, d) => (setup.deadzone = clamp(setup.deadzone + d * 0.01, 0.01, 0.3))],
+      usingWheel ? ['Steering lock', 'FULL', null] :
+        ['Steering lock', setup.speedLock ? 'BY SPEED' : 'FULL', () => (setup.speedLock = !setup.speedLock)],
       gearboxRow(),
       page('wheel'),
       ['Vibration', vibration ? 'ON' : 'OFF', () => (vibration = !vibration)],
@@ -731,7 +736,7 @@ function panelCommand(key) {
   const rows = panelRows();
   if (key === 'up' || key === 'down') selection = (selection + (key === 'up' ? rows.length - 1 : 1)) % rows.length;
   const dir = key === 'left' ? -1 : key === 'right' ? 1 : 0;
-  if (dir || key === 'accept') {
+  if ((dir || key === 'accept') && rows[selection][2]) {
     rows[selection][2](key, dir);
     storeOptions();
   }

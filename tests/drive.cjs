@@ -366,6 +366,13 @@ setup.assist = true;
 // road while the tail is out: opposite lock with the stick at rest.
 const sliding = branch(lock, 20, {});
 assert(sliding.centre * wrap(sliding.near.p.yaw - sliding.yaw) > 0 && sliding.wheels[0].angle * slip(sliding) < 0);
+// Switching to the wheel must immediately clear both kinds of assistance.
+setup.speedLock = true;
+const direct = branch(sliding, 1, { wheel: true, steer: 0.001 });
+assert.equal(direct.centre, 0);
+assert.equal(direct.steer, 0.001);
+assert.equal(branch(worked, 1, { wheel: true, steer: 1 }).lock, built().lock);
+setup.speedLock = false;
 assert(Math.abs(slip(handsOff)) < 0.1 && Math.abs(handsOff.centre) < 0.01);
 // The stick still reaches full lock either way from that centre.
 for (const side of [-1, 1]) assert(Math.abs(branch(sliding, 90, { steer: side }).wheels[0].angle - side * 0.52) < 0.02);

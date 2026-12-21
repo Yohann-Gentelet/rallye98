@@ -4,12 +4,15 @@
 function wheelInputs(saved) {
   const options = Object.assign({
     source: 'browser', browser: {}, local: {}, pattern: false,
-    centre: 0.01, pedal: 0.03, gain: 0.05, invert: false,
+    pedal: 0.03, gain: 0.05, invert: false,
   }, saved);
+  // Older profiles stored a steering dead zone alongside the pedal setting.
+  delete options.centre;
   const bridge = wheelBridge();
   let devices = [], capture = null, last = {}, connected = new Set(), armed = false;
   const bindings = () => options[options.source] || {};
   const device = (binding) => binding && devices.find((p) => p.key === binding.key);
+  const steering = () => !!device(bindings().steer);
   const raw = (p, b) => b.axis ? p.axes[b.index] : p.buttons[b.index];
   function value(name) {
     const b = bindings()[name], p = device(b);
@@ -18,9 +21,13 @@ function wheelInputs(saved) {
     if (!Number.isFinite(v)) return 0;
     if (!b.axis) return v;
     const delta = v - b.rest;
-    const left = name === 'steer' && delta * b.span < 0;
-    const zone = name === 'steer' ? options.centre : options.pedal;
-    return (left ? -1 : 1) * clamp((delta / (left ? b.left : b.span) - zone) / (1 - zone), 0, 1);
+    if (name === 'steer') {
+      // Map each calibrated half of the rim linearly, including the first
+      // encoder step either side of centre and axes that run in reverse.
+      if (!delta) return 0;
+      return clamp(delta / (delta * b.span < 0 ? -b.left : b.span), -1, 1);
+    }
+    return clamp((delta / b.span - options.pedal) / (1 - options.pedal), 0, 1);
   }
   function disarm() {
     if (armed) bridge.stop();
@@ -114,7 +121,7 @@ function wheelInputs(saved) {
     for (let i = 0; i <= 6; i++) if (v['gear' + i] > 0.55) gates.push(i);
     const state = {
       ...v, learned, lost,
-      wheel: !!device(bound.steer), throttle: !!device(bound.gas),
+      wheel: steering(), throttle: !!device(bound.gas),
       gate: options.pattern && setup.manual && options.source !== 'off'
         ? (gates.length === 1 ? gates[0] : -1) : undefined,
       up: pressed('up'), down: pressed('down'), view: pressed('view'), pause: pressed('pause'),
@@ -127,6 +134,7 @@ function wheelInputs(saved) {
   }
   return {
     options, bridge, bindings, device, value, poll, begin, clear, disarm,
+    get steering() { return steering(); },
     get devices() { return devices; },
     get capture() { return capture; },
     cancel() { capture = null; },
@@ -294,7 +302,7 @@ function wheelRows(back, page) {
       wheel.disarm();
       o.invert = !o.invert;
     }],
-    level('Steering dead zone', 'centre', 20),
+    ['Steering dead zone', '0%', null],
     level('Pedal dead zone', 'pedal', 25),
     ['Install or pair FFB helper', null, (key) => key === 'accept' && ffbSetup.open(), { page: 'installer' }],
   ];
@@ -325,11 +333,11 @@ function wheelPanel() {
   type(panelPages[panelPage], 96, 87, 30, cream, 'left', true);
   type(local ? wheel.bridge.status : o.source === 'off' ? 'OFF' : 'GAMEPAD API', 861, 80, 15, gold, 'right');
   rect(ui, ink, 552, 104, 315, 339);
-  rows.forEach(([label, value, , extra], i) => {
+  rows.forEach(([label, value, action, extra], i) => {
     const on = i === selection, y = 105 + i * 24;
     if (extra?.page === 'installer') ffbSetup.positionRow(86, y - 1, 446, 24);
     const focus = () => selection = i;
-    if (!learning && extra?.page !== 'installer') {
+    if (action && !learning && extra?.page !== 'installer') {
       if (!value || extra?.bind || extra?.toggle) mouse.add(86, y - 1, 446, 24, 'accept', focus);
       else mouse.adjust(86, y - 1, 446, 24, 513 - typeWidth(value + '  ›', 15), focus);
       if (extra?.bind && wheel.bindings()[extra.bind]) {
@@ -347,7 +355,7 @@ function wheelPanel() {
       value = found ? 'D' + (devices.indexOf(found) + 1) + '   AXIS ' + (learning.binding.index + 1) : 'LISTENING';
     }
     else if (extra?.page) value = '›';
-    else if (value && !extra?.bind) value = '‹  ' + value + '  ›';
+    else if (action && value && !extra?.bind) value = '‹  ' + value + '  ›';
     if (value) type(value, 513, y + 17, 15, on ? ink : lit ? gold : dim, 'right');
   });
   type('LIVE INPUTS', 572, 130, 15, gold);

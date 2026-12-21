@@ -378,6 +378,23 @@ const path = require('node:path');
         poll();
         paint();
       }
+      const saved = [setup.speedLock, setup.assist, setup.deadzone];
+      for (const [page, label, value] of [
+        ['car', 'Countersteer assist', 'OFF'],
+        ['controls', 'Steering lock', 'FULL'],
+        ['controls', 'Stick dead zone', '0%'],
+        ['force', 'Steering dead zone', '0%'],
+      ]) {
+        openPage(page);
+        choose(label);
+        command('right');
+        const row = panelRows()[selection];
+        if (row[1] !== value || row[2]) throw Error(label + ' still adjustable with a wheel');
+        paint();
+      }
+      if (saved.some((v, i) => v !== [setup.speedLock, setup.assist, setup.deadzone][i]))
+        throw Error('wheel changed gamepad preferences');
+      openPage('wheel');
       choose('Throttle');
       pedals.axes[1] = -1;
       poll();
@@ -410,6 +427,10 @@ const path = require('node:path');
       pedals.connected = false;
       poll();
       if (!paused || input.gas) throw Error('unplugging pedals');
+      rim.connected = false;
+      poll();
+      openPage('controls');
+      if (!panelRows().find(([name]) => name === 'Steering lock')[2]) throw Error('stick controls still disabled');
       console.log('PASS wheel setup, four devices, direct steering and disconnect');
     });
     await page.reload();
