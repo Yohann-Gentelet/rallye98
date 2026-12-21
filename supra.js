@@ -288,25 +288,26 @@ function paintSupra(kit, tile) {
   });
 }
 
-function supraDetails({ m, body, dim, exhaust, loft }) {
+function supraDetails({ factoryWing = true, m, body, dim, exhaust, loft }) {
   for (const s of [-1, 1]) {
     const p = (x, y, z) => [x * s, y, z],
       shade = (k) => dim(body, k * (s < 0 ? 1 : 0.93));
-    // Four corners at each station form a solid section. Follow a continuous
-    // curve up the wing support, around the elbow and across the roof line.
-    const wing = [
-      // outside x/y, inside x/y, leading and trailing edges
-      [0.777, 0.91, 0.666, 0.938, -1.647, -2.066],
-      [0.763, 0.973, 0.681, 0.977, -1.735, -2.075],
-      [0.726, 1.116, 0.661, 1.105, -1.91, -2.127],
-      [0.688, 1.202, 0.63, 1.177, -1.968, -2.156],
-      [0.625, 1.249, 0.594, 1.208, -1.989, -2.168],
-      [0.516, 1.267, 0.511, 1.227, -1.98, -2.16],
-      [0.267, 1.279, 0.267, 1.241, -1.961, -2.144],
-      [0, 1.282, 0, 1.245, -1.953, -2.139],
-    ].map(([x, y, u, v, f, r]) => [p(x, y - 0.019, f), p(x, y, r), p(u, v, r), p(u, v - 0.02, f)]);
-    loft(wing, [0xfbfcff, shade(0.59), shade(0.48), shade(0.91)]);
-
+    if (factoryWing) {
+      // Four corners at each station form a solid section. Follow a continuous
+      // curve up the wing support, around the elbow and across the roof line.
+      const wing = [
+        // outside x/y, inside x/y, leading and trailing edges
+        [0.777, 0.91, 0.666, 0.938, -1.647, -2.066],
+        [0.763, 0.973, 0.681, 0.977, -1.735, -2.075],
+        [0.726, 1.116, 0.661, 1.105, -1.91, -2.127],
+        [0.688, 1.202, 0.63, 1.177, -1.968, -2.156],
+        [0.625, 1.249, 0.594, 1.208, -1.989, -2.168],
+        [0.516, 1.267, 0.511, 1.227, -1.98, -2.16],
+        [0.267, 1.279, 0.267, 1.241, -1.961, -2.144],
+        [0, 1.282, 0, 1.245, -1.953, -2.139],
+      ].map(([x, y, u, v, f, r]) => [p(x, y - 0.019, f), p(x, y, r), p(u, v, r), p(u, v - 0.02, f)]);
+      loft(wing, [0xfbfcff, shade(0.59), shade(0.48), shade(0.91)]);
+    }
     const mirror = [
       [0.735, 0.792, 0.876, 0.456, 0.366],
       [0.814, 0.849, 0.902, 0.446, 0.357],

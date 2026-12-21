@@ -438,13 +438,56 @@ function weatherFor(seed, reg) {
   for (const [id, n] of odds) if ((pick -= n) < 0) return id;
   return 'clear';
 }
+// A custom race chooses the sky and the time of day apart. 'auto' leaves
+// that half to the seed.
+const skyChoices = ['auto', 'clear', 'overcast', 'fog', 'rain', 'snow'],
+  timeChoices = ['auto', 'day', 'dusk', 'night'];
+// A condition id split into its sky and its time of day: 'rain-night',
+// 'dusk' (clear at dusk) and 'rain' (rain by day) all name one.
+function splitWeather(id) {
+  const [a, b] = id.split('-'),
+    time = timeChoices.includes(b) ? b : timeChoices.includes(a) ? a : 'day';
+  return { sky: skyChoices.includes(a) && a !== 'auto' ? a : 'clear', time };
+}
+// The id for a sky and a time of day, the plain one where it exists.
+function joinWeather(sky, time) {
+  if (time === 'day') return sky;
+  return sky === 'clear' ? time : sky + '-' + time;
+}
+// The seed's own weather with either half replaced, or the seed's alone.
+function chooseWeather(seed, reg, sky = 'auto', time = 'auto') {
+  const own = splitWeather(weatherFor(seed, reg));
+  return joinWeather(sky === 'auto' ? own.sky : sky, time === 'auto' ? own.time : time);
+}
+// The condition for an id, mixing a sky with a time of day on first use:
+// the light multiplies (the sky's own dimming softened once it is already
+// dark), the fog closes to the nearer of the two and the sky keeps its grip,
+// spray and precipitation.
+function conditionOf(id) {
+  if (conditions[id]) return conditions[id];
+  const [sky, time] = String(id).split('-');
+  if (!['overcast', 'fog', 'rain', 'snow'].includes(sky) || !['dusk', 'night'].includes(time)) return null;
+  const s = conditions[sky],
+    t = conditions[time];
+  return (conditions[id] = {
+    ...s,
+    name: s.name + ' AT ' + t.name,
+    kind: sky,
+    light: t.light.map((v, i) => v * Math.sqrt(s.light[i])),
+    range: [min(s.range[0], t.range[0]), min(s.range[1], t.range[1])],
+    veil: s.veil?.map((v, i) => v * t.light[i]),
+    lamps: t.lamps,
+  });
+}
 function buildStage(seed, reg = regions[0], weather = weatherFor(seed, reg)) {
   // Reject a bad candidate deterministically, retaining the requested seed.
   for (let trial = 0; trial < 16; trial++) {
     const stage = stageCandidate(seed, trial, reg);
     if (stage) {
       stage.weather = weather;
-      stage.sky = conditions[weather];
+      stage.sky = conditionOf(weather) ?? conditions.clear;
+      // A sky other than the seed's own, kept with the stage's records.
+      if (weather !== weatherFor(seed, reg)) stage.custom = weather;
       stage.grip = reg.grip * stage.sky.grip;
       return stage;
     }
@@ -994,8 +1037,13 @@ function startClock(best = null) {
     knock: 0,
     // Largest impulse, in N s, that broke a roadside piece since the game last read it.
     thump: 0,
-    // Cosmetic only: crumpling at the front, rear and flanks, and dirt, 0 to 1.
-    dent: [0, 0, 0],
+    // Nose/tail on each half, then rear arch, door and front arch on each side.
+    dent: Array(10).fill(0),
+    damageLog: [],
+    // Mechanical failures still to be announced, and what has been already.
+    news: [],
+    told: {},
+    newsWait: 0,
     dirt: 0,
     checkpoints: [0.25, 0.5, 0.75, 1].map((f) => f * road.length),
   };
@@ -1010,7 +1058,10 @@ function startCar(s = 0) {
 }
 function resetOnRoad(c, clock) {
   const s = clamp(c.near.s - 4, 0, road.length - 6);
-  Object.assign(c, startCar(s));
+  // Recovery puts the car back on the road without repairing it.
+  const recovered = startCar(s);
+  carryDamage(c, recovered);
+  Object.assign(c, recovered);
   clock.penalty += 4;
   clock.impact = 0.65;
 }
@@ -1058,9 +1109,123 @@ function hullTouch(c, obj) {
   const x = u + t * a,
     z = v + t * b,
     d = hypot(x, z);
-  if (d < 1e-6) return { nx: -a, nz: -b, depth: obj.radius + 2 };
-  if (d < obj.radius + 0.88) return { nx: x / d, nz: z / d, depth: obj.radius + 0.88 - d };
+  if (d < 1e-6) return { nx: -a, nz: -b, along: t, depth: obj.radius + 2 };
+  if (d < obj.radius + 0.88) return { nx: x / d, nz: z / d, along: t, depth: obj.radius + 0.88 - d };
   return null;
+}
+// The contact normal points inward. Project it onto the car's axes to
+// split a corner blow across the bumper and the adjacent wing.
+function dentBody(c, clock, nx, nz, force, along = 0, deltaV = 0) {
+  const x = nz * sin(c.yaw) - nx * cos(c.yaw),
+    z = -nx * sin(c.yaw) - nz * cos(c.yaw),
+    dent = clock.dent;
+  function press(i, amount) {
+    dent[i] = min(1, dent[i] + force * amount);
+  }
+  const end = z > 0 ? 0 : 1;
+  press(end, abs(z) * clamp(1 - 1.6 * x, 0, 1));
+  press(end + 2, abs(z) * clamp(1 + 1.6 * x, 0, 1));
+  const side = x > 0 ? 7 : 4,
+    location = clamp((along + 0.88 * z) / 1.15, -1, 1);
+  press(side, abs(x) * max(0, -location));
+  press(side + 1, abs(x) * (1 - abs(location)));
+  press(side + 2, abs(x) * max(0, location));
+  // Lamp glass breaks long before anything behind it bends: about 30 km/h
+  // square on, less on the corner that takes the blow, or a side blow at
+  // the very end of the wing.
+  [c.lights.front, c.lights.rear].forEach((pair, i) => {
+    const end = i ? -1 : 1;
+    [-1, 1].forEach((s, k) => {
+      const reach =
+        max(0, end * z) * clamp(0.6 + 1.2 * s * x, 0, 1) + 1.5 * max(0, s * x) * max(0, end * location - 0.5);
+      if (deltaV * reach > 5) pair[k] = false;
+    });
+  });
+  clock.damageLog.push({
+    time: clock.time,
+    dent: dent.slice(),
+    lights: { front: c.lights.front.slice(), rear: c.lights.rear.slice() },
+  });
+
+  // Use the speed change of this car in m/s. A glancing scrape can
+  // dent sheet metal without bending the suspension or reaching the engine.
+  if (deltaV <= 3) return;
+  const severity = clamp((deltaV - 3) / 20, 0, 1) ** 1.4,
+    // A part behind others is reached only once the blow is hard enough to
+    // crush what is in front of it.
+    past = (blow, depth) => max(0, blow - depth) / (1 - depth);
+  for (const w of c.wheels) {
+    const axle = w.front ? 1 : -1,
+      // Straight bumper hits load both corners. A side blow acts mainly
+      // on the nearest upright, with less load transmitted through a door.
+      bumper = max(0, axle * z) * clamp(0.55 + w.side * x, 0, 1),
+      arch = max(0, w.side * x) * max(0, 0.18 + 0.82 * axle * location),
+      blow = severity * min(1, bumper + arch),
+      // What lands on the wheel itself, from the side.
+      direct = severity * arch;
+    w.damage = min(1, w.damage + blow);
+    // The damper stands behind the arms that bend first.
+    w.damper = min(1, w.damper + past(blow, 0.3));
+    // A wheel driven into a rail or a rock: the rim cuts the tyre, from a
+    // slow puncture to a blowout, and a harder blow tears the brake line
+    // or cracks the disc.
+    if (direct > 0.15) w.leak = max(w.leak, 1.2 * (direct - 0.15));
+    w.brakeLoss = min(1, w.brakeLoss + 0.8 * past(direct, 0.45));
+  }
+  // The radiator is across the nose, the first thing a frontal blow meets.
+  // Behind it in the engine bay come the intercooler and turbo pipes, then
+  // the engine and last the gearbox. The T16 carries its engine behind the
+  // seats, so there it is the tail that guards them. The exhaust ends under
+  // the tail of every car.
+  const p = c.parts,
+    bay = chassis.midEngine ? -1 : 1,
+    exposure = severity * min(1, max(0, bay * z) + 0.45 * abs(x) * max(0, bay * location)),
+    nose = severity * min(1, max(0, z) + 0.35 * abs(x) * max(0, location)),
+    harm = (key, amount) => (p[key] = min(1, p[key] + amount));
+  harm('radiator', 1.2 * past(nose, 0.1));
+  if (rig.turbo) harm('turbo', past(exposure, 0.2));
+  harm('engine', 0.9 * past(exposure, 0.35));
+  harm('exhaust', past(severity * max(0, -z), 0.15));
+  // Each third of the way to a wrecked gearbox costs a gear.
+  const box = p.gearbox;
+  harm('gearbox', past(exposure, 0.55));
+  for (let k = floor(box * 3 + 1e-9); k < floor(p.gearbox * 3 + 1e-9) && k < 2; k++) breakGear(c);
+}
+// Tell the driver what has just failed, one thing at a time. Returns the
+// next line for the notice, if it is time for one.
+const cornerName = (w) => (w.front ? 'FRONT ' : 'REAR ') + (w.side < 0 ? 'LEFT' : 'RIGHT'),
+  gearNames = ['', '1ST', '2ND', '3RD', '4TH', '5TH', '6TH', '7TH'];
+function damageNews(c, clock, dt) {
+  const p = c.parts,
+    told = clock.told;
+  // Each line is announced when it first becomes true, and again only if it
+  // stops being true in between: an engine that cooled down and boiled again.
+  function report(key, now, line) {
+    if (now && !told[key] && !clock.news.includes(line)) clock.news.push(line);
+    told[key] = now;
+  }
+  report('radiator', p.radiator > 0.05, 'RADIATOR LEAKING');
+  report('boost', p.turbo > 0.08 && p.turbo <= 0.6, 'BOOST LEAK');
+  report('turbo', p.turbo > 0.6, 'TURBO GONE');
+  report('engine', p.engine > 0.1 && p.engine <= 0.45, 'ENGINE DAMAGED');
+  report('misfire', p.engine > 0.45, 'ENGINE MISFIRING');
+  report('exhaust', p.exhaust > 0.2, 'EXHAUST CRUSHED');
+  report('hot', c.temp > tempHot, 'ENGINE OVERHEATING');
+  const [lampL, lampR] = c.lights.front;
+  report('lamps', !lampL && !lampR, 'HEADLIGHTS OUT');
+  report('lamp', lampL !== lampR, (lampL ? 'RIGHT' : 'LEFT') + ' HEADLIGHT OUT');
+  c.lostGears.forEach((g) => report('gear' + g, true, gearNames[g] + ' GEAR LOST'));
+  c.wheels.forEach((w, i) => {
+    report('bent' + i, w.damage > 0.25, 'SUSPENSION BENT');
+    report('leak' + i, w.leak > 0 && w.air > 0.5, 'PUNCTURE ' + cornerName(w));
+    report('flat' + i, w.air <= 0.5 && w.leak > 0, 'TYRE FLAT ' + cornerName(w));
+    report('damper' + i, w.damper > 0.3, 'DAMPER BLOWN');
+    report('brake' + i, w.brakeLoss > 0.25, 'BRAKE DAMAGED');
+  });
+  clock.newsWait = max(0, clock.newsWait - dt);
+  if (!clock.news.length || clock.newsWait) return;
+  clock.newsWait = 1.5;
+  return clock.news.shift();
 }
 function stageCollision(c, clock) {
   const n = c.near;
@@ -1069,19 +1234,20 @@ function stageCollision(c, clock) {
     resetOnRoad(c, clock);
     return 'RECOVERY   +4 S';
   }
-  // A soft obstacle (a snowbank) absorbs the closing speed without a
-  // rebound and scrubs less, so the car can lean on it through a bend.
-  function hit(nx, nz, depth, soft = false) {
+  // Absorb motion into the obstacle and let the car slide along it.
+  // Limit friction by the impact speed so a light scrape barely slows it.
+  function hit(nx, nz, depth, soft = false, along = 0) {
     c.x += nx * depth;
     c.z += nz * depth;
     const dx = c.speed * sin(c.course),
       dz = c.speed * cos(c.course);
     const into = nx * dx + nz * dz;
     if (into >= 0) return;
-    const loss = soft ? clamp(1 + into * 0.012, 0.6, 0.985) : clamp(1 + into * 0.027, 0.38, 0.96);
-    const bounce = soft ? 1 : 1.14;
-    const vx = (dx - bounce * into * nx) * loss,
-      vz = (dz - bounce * into * nz) * loss;
+    const tangent = dz * nx - dx * nz,
+      friction = (soft ? 0.2 : 0.45) * -into,
+      slide = tangent - clamp(tangent, -friction, friction),
+      vx = -nz * slide,
+      vz = nx * slide;
     const sign = c.gear ? 1 : -1;
     c.speed = sign * hypot(vx, vz);
     if (abs(c.speed) > 0.1) c.course = atan2(sign * vx, sign * vz);
@@ -1089,16 +1255,13 @@ function stageCollision(c, clock) {
     if (into < (soft ? -6 : -2)) {
       clock.impact = 0.33;
       clock.knock = max(clock.knock, -into);
-      // The normal points from the obstacle to the car.
-      const ahead = nx * sin(c.yaw) + nz * cos(c.yaw),
-        panel = ahead < -0.5 ? 0 : ahead > 0.5 ? 1 : 2;
-      if (!soft) clock.dent[panel] = min(1, clock.dent[panel] - into * 0.035);
+      if (!soft) dentBody(c, clock, nx, nz, -into * 0.045, along, -into);
     }
   }
   function bump(obj) {
     if (abs(n.s - obj.s) > 18) return;
     const touch = hullTouch(c, obj);
-    if (touch) hit(touch.nx, touch.nz, touch.depth, obj.soft);
+    if (touch) hit(touch.nx, touch.nz, touch.depth, obj.soft, touch.along);
   }
   // Signs, posts and fences: a piece that withstands the blow is an obstacle,
   // one that breaks takes its share of the car's momentum with it.
@@ -1108,18 +1271,14 @@ function stageCollision(c, clock) {
       vz = c.speed * cos(c.course),
       res = strikePiece(piece, c.x, c.z, c.yaw, vx, vz, chassis.mass);
     if (!res) return;
-    if (res.hold) return hit(res.n[0], res.n[1], res.depth);
+    if (res.hold) return hit(res.n[0], res.n[1], res.depth, false, res.along);
     const ux = vx + res.dvx,
       uz = vz + res.dvz;
     c.speed = sign * hypot(ux, uz);
     if (abs(c.speed) > 0.1) c.course = atan2(sign * ux, sign * uz);
     clock.thump = max(clock.thump, res.impulse);
     // Heavier pieces mark the panel that struck them.
-    if (res.impulse > 250) {
-      const ahead = res.n[0] * sin(c.yaw) + res.n[1] * cos(c.yaw),
-        panel = ahead < -0.5 ? 0 : ahead > 0.5 ? 1 : 2;
-      clock.dent[panel] = min(1, clock.dent[panel] + res.impulse / 12000);
-    }
+    if (res.impulse > 250) dentBody(c, clock, res.n[0], res.n[1], res.impulse / 12000, res.along, res.impulse / chassis.mass);
   }
   // Broadside, the hull reaches about a metre further than straight on, so
   // rails and walls near the edge are checked from well inside it.
@@ -1138,8 +1297,10 @@ function stageCollision(c, clock) {
       edge = onBridge ? n.width + 0.34 : atGate ? 6.25 : Infinity;
     const limit = min(face, edge) - 0.9 - cross;
     if (abs(n.lateral) > limit) {
-      const side = -Math.sign(n.lateral);
-      hit(side * cos(n.yaw), -side * sin(n.yaw), abs(n.lateral) - limit, face < edge && wall.soft);
+      const side = -Math.sign(n.lateral),
+        // The leading arch meets the rail first on an angled impact.
+        along = clamp(-side * sin(c.yaw - n.yaw) * 6, -1.18, 1.08);
+      hit(side * cos(n.yaw), -side * sin(n.yaw), abs(n.lateral) - limit, face < edge && wall.soft, along);
     }
     c.near = road.nearest(c.x, c.z);
   }
@@ -1162,7 +1323,7 @@ function tickSpecial(c, clock, controls, dt) {
   clock.impact = max(0, clock.impact - dt);
   const before = c.near.s;
   drive(c, controls, dt);
-  const notice = stageCollision(c, clock);
+  const notice = stageCollision(c, clock) ?? damageNews(c, clock, dt);
   if (road.pieces) tickDebris(dt);
   stageHeight(c, dt);
   const line = clock.checkpoints[clock.splits.length];

@@ -4,10 +4,10 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../drive.js'), 'utf8');
-const { road, spawn, drive, wrap, clamp, chassis, gravity, steerAxis, setup, tyres, tyreFor, roadFriction, fitted, tunes, tuneItems, tuneSteps, driftSetup, built } =
+const { road, spawn, drive, wrap, clamp, chassis, gravity, steerAxis, setup, tyres, tyreFor, roadFriction, fitted, tunes, tuneItems, tuneSteps, driftSetup, built, surfaces } =
   vm.runInNewContext(
     source +
-      ';({road,spawn,drive,wrap,clamp,chassis,gravity,steerAxis,setup,tyres,tyreFor,roadFriction,fitted:()=>({tyre,layout}),tunes,tuneItems,tuneSteps,driftSetup,built:()=>rig})',
+      ';({road,spawn,drive,wrap,clamp,chassis,gravity,steerAxis,setup,tyres,tyreFor,roadFriction,fitted:()=>({tyre,layout}),tunes,tuneItems,tuneSteps,driftSetup,built:()=>rig,surfaces})',
   );
 const dt = 1 / 120;
 // These tests steer by road-wheel angle, so the lock is the fixed one except
@@ -78,7 +78,8 @@ for (const [a, b] of [
 assert(lift.turn > steady.turn && trail.turn > steady.turn && stamped.turn < steady.turn);
 for (const c of [powered, steady, lift, trail, stamped]) {
   assert(c.wheels.every((w) => w.grass === 0));
-  assert(Math.abs(axle(c, true, 'normal') + axle(c, false, 'normal') - chassis.mass * gravity) < 1e-6);
+  // The springs carry the car's weight, give or take what the bumps add and take away.
+  assert(Math.abs((axle(c, true, 'normal') + axle(c, false, 'normal')) / (chassis.mass * gravity) - 1) < 0.2);
   // No tyre transmits more than its contact patch can hold.
   assert(c.wheels.every((w) => Math.hypot(w.lateral, w.longitudinal) <= w.capacity + 1e-6));
 }
@@ -216,11 +217,101 @@ assert.equal(tyreFor(wetTarmac).id, 'wet');
 assert.equal(tyreFor({ region: { surface: 'SNOW', grip: 0.62 }, sky: { grip: 0.93 } }).id, 'snow');
 assert.equal(tyreFor({ region: { surface: 'MUD', grip: 0.88 }, sky: { grip: 1 } }).id, 'mud');
 
-// Pure longitudinal braking on even ground produces zero yaw torque.
+// Pure longitudinal braking on even ground produces zero yaw torque. The
+// road's own bumps differ from one wheel track to the other, so they are
+// rolled flat for this.
+const bumps = Object.values(surfaces).map((kind) => kind.rough);
+for (const kind of Object.values(surfaces)) kind.rough = 0;
 for (const controls of [{ hand: true }, { brake: 1 }]) {
   const straight = branch(moving(), 60, controls);
   assert(straight.speed < 20 && straight.yaw === 0 && straight.turn === 0);
+  // With nothing to disturb it the car only pitches, nose down, and far
+  // more on the brakes than on the handbrake.
+  assert(straight.roll === 0 && straight.pitch < (controls.hand ? -0.002 : -0.015));
 }
+{
+// Suspension. At rest each wheel carries its share of the weight and the
+// body sits still on its springs.
+const carried = (c) => c.wheels.reduce((sum, w) => sum + w.normal, 0) / (built().mass * gravity);
+const parked = spawn();
+advance(parked, 120, {});
+assert(Math.abs(parked.heave) < 1e-9 && Math.abs(carried(parked) - 1) < 1e-9);
+assert(parked.wheels[0].normal > parked.wheels[2].normal === built().frontShare > 0.5);
+// Pushed down and let go, the body comes back up past its rest height once,
+// and the dampers settle it.
+const pushed = spawn();
+pushed.heaveRate = -0.8;
+let lowest = 0,
+  highest = 0,
+  hardest = 0;
+for (let i = 0; i < 360; i++) {
+  advance(pushed, 1, {});
+  lowest = Math.min(lowest, pushed.heave);
+  highest = Math.max(highest, pushed.heave);
+  hardest = Math.max(hardest, carried(pushed));
+}
+assert(lowest < -0.03 && lowest > -built().bumpTravel && hardest > 1.3);
+assert(highest > 0.002 && highest < -lowest / 3 && Math.abs(pushed.heave) < 1e-4 && Math.abs(carried(pushed) - 1) < 1e-3);
+// Over a crest the road falls away from under the car and the tyres go
+// light. In a dip it comes up at the car and they are pressed down.
+const lightest = (rate) => {
+  const c = moving();
+  let least = 1,
+    most = 1;
+  for (let i = 0; i < 60; i++) {
+    c.vy += rate / 120;
+    advance(c, 1, { gas: 0.2 });
+    least = Math.min(least, carried(c));
+    most = Math.max(most, carried(c));
+  }
+  return [least, most];
+};
+assert(lightest(-3)[0] < 0.8 && lightest(3)[1] > 1.2);
+// Off the ground the wheels hang at full droop and carry nothing. Landing
+// drives the body down onto its springs and into the bump stops, the tyres
+// are pressed hard, and the car comes back up to rest.
+const flown = moving();
+advance(flown, 30, { gas: 0.2 });
+flown.airborne = true;
+advance(flown, 40, {});
+assert(carried(flown) === 0 && flown.heave > built().droop * 0.95);
+flown.airborne = false;
+flown.plane.vy = -3.5;
+let deepest = 0,
+  thump = 0;
+for (let i = 0; i < 300; i++) {
+  advance(flown, 1, { gas: 0.2 });
+  deepest = Math.min(deepest, flown.heave);
+  thump = Math.max(thump, carried(flown));
+}
+assert(deepest < -built().bumpTravel && deepest >= -built().bumpTravel - 0.03 - 1e-9 && thump > 2.5);
+assert(Math.abs(flown.heave) < 0.002 && Math.abs(carried(flown) - 1) < 0.02);
+// Softer springs let the body lean further in the same corner, and the
+// outside wheels' springs are the ones that shorten.
+const lean = (springs) => {
+  tunes[chassis.id] = { springs };
+  const c = moving();
+  advance(c, 120, { steer: 0.12, gas: 0.3 });
+  delete tunes[chassis.id];
+  assert(c.wheels[0].ride < 0 && c.wheels[1].ride > 0 && c.wheels[0].normal > c.wheels[1].normal);
+  return c.roll;
+};
+const soft = lean(-2),
+  stock = lean(0),
+  stiff = lean(3);
+assert(soft > stock * 1.3 && stock > stiff * 1.3 && stiff > 0);
+spawn();
+console.log(
+  'Body roll at the same steering in degrees (soft, stock, rigid)',
+  [soft, stock, stiff].map((r) => +((r * 180) / Math.PI).toFixed(2)),
+  '· landing at 3.5 m/s: deepest',
+  Math.round(-deepest * 1000),
+  'mm, peak load',
+  +thump.toFixed(1),
+  '× weight',
+);
+}
+Object.values(surfaces).forEach((kind, i) => (kind.rough = bumps[i]));
 // Turbo: boost lags the throttle from a standstill, then reaches the wastegate.
 const lagged = branch(spawn(), 24, { gas: 1 }),
   spooled = branch(spawn(), 300, { gas: 1 });
@@ -374,12 +465,17 @@ for (const [target, layout] of [[15], [22], [28], [34], [28, 'FWD'], [28, 'RWD']
   // Short gearing lowers the top of every gear.
   tuned({ final: -4 });
   assert(built().gears.at(-1) < chassis.gears.at(-1) * 0.85);
-  // Wheel spacing moves the wheels, and the loads still add up to the weight.
+  // Wheel spacing moves the wheels, and over time the loads still add up to
+  // the weight: bumps only move it about.
   const wide = run({ trackFront: 5, trackRear: -2, roll: 4, ride: -3 }, 60, {});
   assert(Math.abs(wide.wheels[1].x - wide.wheels[0].x - chassis.track - 0.1) < 1e-9);
   const cornering = moving();
-  advance(cornering, 90, { steer: 0.3, gas: 0.4 });
-  assert(Math.abs(axle(cornering, true, 'normal') + axle(cornering, false, 'normal') - built().mass * gravity) < 1e-6);
+  let carried = 0;
+  for (let i = 0; i < 120; i++) {
+    advance(cornering, 1, { steer: 0.3, gas: 0.4 });
+    carried += (axle(cornering, true, 'normal') + axle(cornering, false, 'normal')) / 120;
+  }
+  assert(Math.abs(carried / (built().mass * gravity) - 1) < 0.03);
   // A stiffer front bar puts more of the transfer on the front axle.
   const outerFront = (tune) => {
     tuned(tune);
@@ -442,5 +538,77 @@ for (const [target, layout] of [[15], [22], [28], [34], [28, 'FWD'], [28, 'RWD']
   run(driftSetup, 240, { gas: 1 }, 'RWD');
   chassis.drive = works;
   delete tunes[chassis.id];
+  spawn();
+}
+
+// Driver aids. Anti-lock brakes and traction control only let brake pressure
+// out of a caliper or cut the engine, so each is judged by what the wheels do.
+{
+  const works = chassis.drive,
+    width = road.width;
+  road.width = 1e5;
+  road.region = { surface: 'TARMAC' };
+  setup.tyre = 'tarmac';
+  chassis.drive = 'RWD';
+  const radius = built().radius;
+  function stop(abs, steer = 0) {
+    setup.abs = abs;
+    const c = moving();
+    c.speed = 30;
+    c.gear = 4;
+    advance(c, 30, {});
+    const from = { x: c.x, z: c.z, yaw: c.yaw };
+    let locked = 0,
+      lamp = 0,
+      ticks = 0;
+    while (c.speed > 3 && ticks++ < 600) {
+      advance(c, 1, { brake: 1, steer });
+      if (c.wheels.some((w) => w.locked)) locked++;
+      if (c.absLamp) lamp++;
+    }
+    return { locked, lamp, ticks, distance: Math.hypot(c.x - from.x, c.z - from.z), turned: Math.abs(wrap(c.yaw - from.yaw)) };
+  }
+  const skid = stop(false),
+    pulsed = stop(true);
+  // A hard pedal on tarmac locks the wheels and they stay locked. With the
+  // valves working no wheel locks, the lamp shows, and the car stops shorter.
+  assert(skid.locked > 100 && skid.lamp === 0);
+  assert(pulsed.locked === 0 && pulsed.lamp > 0);
+  assert(pulsed.distance < skid.distance - 2);
+  // Locked front wheels do not steer. Turning ones do.
+  assert(stop(true, 0.3).turned > 2 * stop(false, 0.3).turned);
+  function launch(tc, layout = 'RWD') {
+    setup.tc = tc;
+    chassis.drive = layout;
+    const c = spawn();
+    let spin = 0,
+      lamp = 0,
+      least = 1;
+    for (let i = 0; i < 360; i++) {
+      advance(c, 1, { gas: 1 });
+      for (const w of c.wheels) if (w.share) spin = Math.max(spin, w.omega * radius - w.along);
+      if (c.tcLamp) lamp++;
+      least = Math.min(least, c.tc);
+    }
+    return { spin, lamp, least, speed: c.speed };
+  }
+  for (const layout of ['RWD', 'FWD', 'AWD']) {
+    const free = launch(0, layout),
+      sport = launch(1, layout),
+      full = launch(2, layout);
+    // Off, it never touches the engine. SPORT leaves more wheelspin than FULL.
+    assert(free.lamp === 0 && free.least === 1, layout);
+    assert(sport.lamp > 0 && full.lamp > 0 && full.least < 1, layout);
+    assert(full.spin < sport.spin && sport.spin < free.spin * 0.6, layout);
+    // Two driven wheels on tarmac waste the engine in wheelspin without it.
+    if (layout !== 'AWD') assert(full.speed > free.speed + 1 && sport.speed > free.speed + 1, layout);
+  }
+  console.log('Anti-lock brakes stop in', pulsed.distance.toFixed(1), 'm against', skid.distance.toFixed(1), 'm locked. Traction control passed.');
+  setup.tc = 0;
+  setup.abs = false;
+  setup.tyre = 'auto';
+  chassis.drive = works;
+  road.width = width;
+  delete road.region;
   spawn();
 }

@@ -40,6 +40,9 @@ const models = {
   ...jdmModels(render),
 };
 const drawCar = (c, ghost, wear) => models[chassis.id](c, ghost, wear);
+const garage = garageScene(render);
+// True while the renderer still has the garage's light instead of the stage's.
+let garageLit = false;
 const rainfall = precipitation(render);
 const query = new URLSearchParams(location.search);
 chassis =
@@ -73,6 +76,8 @@ setup.deadzone = save.opts.deadzone ?? 0.09;
 setup.assist = save.opts.assist ?? true;
 setup.speedLock = save.opts.speedLock ?? true;
 setup.manual = save.opts.manual ?? false;
+setup.tc = tcNames[save.opts.tc] ? save.opts.tc : 0;
+setup.abs = save.opts.abs ?? false;
 // Tyres: the saved setup, or ?tyre=snow in a link.
 setup.tyre = tyres.find((t) => t.id === (query.get('tyre') ?? save.opts.tyre))?.id ?? 'auto';
 // Workshop tunes, one per car, saved with the options. The daily special is
@@ -88,7 +93,7 @@ if (!query.has('practice'))
   road = buildStage(/^\d{1,10}$/.test(query.get('seed')) ? Number(query.get('seed')) >>> 0 : freshSeed(),
     region,
     // ?weather=night and so on previews a condition. Normally the seed decides.
-    conditions[query.get('weather')] ? query.get('weather') : undefined,
+    conditionOf(query.get('weather')) ? query.get('weather') : undefined,
   );
 dress(road.region ?? regions[0]);
 outlook();
@@ -101,8 +106,10 @@ let car = race ? startCar() : spawn(),
   muted = save.opts.muted ?? false,
   vibration = save.opts.vibration ?? true,
   shiftLight = save.opts.shiftLight ?? true,
-  // Pause menu page: '' for the top level, or 'audio', 'controls', 'game'.
-  panelPage = '';
+  // Pause menu page: '' for the top level, or 'car', 'audio', 'controls', 'game'.
+  panelPage = '',
+  // Where a page opened on its own goes back to: '', 'grid' or 'garage'.
+  panelFrom = '';
 // Volume of each kind of sound, 0 to 1 in tenths.
 const volumes = Object.assign({ master: 1, engine: 1, turbo: 1, antilag: 1, road: 1, voice: 1, music: 1, cues: 1 }, save.opts.volumes);
 // The CRT stage is optional and never fatal: without it the layers show as they are.
@@ -115,6 +122,7 @@ try {
 }
 const screenEl = document.querySelector('main');
 const rumble = haptics();
+const wheel = wheelInputs(save.opts.wheel);
 const lights = lightbar();
 lights.connect(false);
 let padMode = false,
@@ -127,7 +135,7 @@ let cameraLag = 0,
   recovered = false,
   notice = '',
   noticeTime = 0;
-const input = { gas: 0, brake: 0, steer: 0, hand: false, up: false, down: false },
+const input = { gas: 0, brake: 0, steer: 0, hand: 0, clutch: 0, wheel: false, up: false, down: false },
   keys = new Set(),
   // Keyboard gear changes (E up, Q down) waiting for the next poll.
   shiftKeys = { up: false, down: false };
@@ -235,6 +243,7 @@ function enableAudio() {
       faders,
       radio: intercom(ctx, faders.voice),
       music: soundtrack(ctx, faders.music),
+      blips: menuSounds(ctx, faders.cues),
     };
     applyVolumes(true);
   }
@@ -340,7 +349,8 @@ function sound() {
   // Aerodynamic noise grows with the square of speed and brightens.
   set(wind.gain, silent ? 0 : min(0.34, 0.3 * (v / 50) ** 2) * level);
   set(gust.frequency, 380 + v * 17);
-  engine.play(rig, c.rpm, load);
+  const misfire = c.misfire ?? 0;
+  engine.play(rig, c.rpm, load, misfire, c.parts?.exhaust ?? 0);
   // Rolling noise follows speed. A slide has its own voice, by surface.
   set(grit.gain, c.airborne ? 0 : min(v * 0.024, 0.56));
   audio.tyres.play(c.airborne ? 0 : c.slide, v, surfaceOf(road), c.wheels.reduce((sum, w) => sum + w.grass, 0) / c.wheels.length, road.sky?.fall === 'rain');
@@ -362,6 +372,12 @@ function sound() {
       bang(c.antilag * (0.35 + 0.65 * Math.random()) * clamp(c.rpm / 6000, 0.45, 1));
       audio.nextBang = 0.035 + Math.random() ** 2 * 0.16;
     }
+    // Fuel a dead cylinder did not burn lights in the exhaust.
+    audio.nextPop = (audio.nextPop ?? 0) - elapsed;
+    if (misfire && audio.nextPop <= 0) {
+      bang((0.12 + 0.3 * Math.random()) * clamp(c.rpm / 5000, 0.4, 1));
+      audio.nextPop = (0.15 + Math.random() * 0.9) / (2 * misfire);
+    }
     // The ignition cut of a full-throttle change lights what is in the pipe.
     const shifting = !replaying && car.shift > 0;
     if (shifting && !audio.shifting && input.gas > 0.5 && c.boost > 0.5) bang(0.7);
@@ -369,7 +385,8 @@ function sound() {
   }
   set(gravel.playbackRate, 0.5 + abs(c.speed) * 0.029);
 }
-// Music: the menu tune in the menus, the highlighted rally's tune while
+// Music: the menu tune in the menus, the showroom tunes one after another in
+// the garage and workshop, the highlighted rally's tune while
 // choosing one, the rally's own tune on the start line, at the results and in
 // replays, and during the stage itself if asked.
 function tune() {
@@ -380,7 +397,9 @@ function tune() {
         ? null
         : screen === 'rally'
           ? regions[rallyIndex].id
-          : screen && screen !== 'replay'
+          : screen === 'garage' || screen === 'tune'
+            ? 'garage'
+            : screen && screen !== 'replay'
             ? 'menu'
             : !driving || (musicMode === 2 && !paused)
               ? (road.region ?? regions[0]).id
@@ -389,9 +408,11 @@ function tune() {
 }
 function pause(value) {
   audio?.radio.stop();
+  wheel.cancel();
+  if (value && wheel.armed) wheel.bridge.stop();
   paused = value;
   selection = 0;
-  panelPage = '';
+  panelPage = panelFrom = '';
   sound();
 }
 function tell(s) {
@@ -409,7 +430,10 @@ function storeOptions() {
     assist: setup.assist,
     speedLock: setup.speedLock,
     manual: setup.manual,
+    wheel: wheel.options,
     tyre: setup.tyre,
+    tc: setup.tc,
+    abs: setup.abs,
     muted,
     music: musicMode,
     vibration,
@@ -426,8 +450,8 @@ function storeOptions() {
   if (mode !== 'daily' && mode !== 'champ') save.opts.car = chassis.id;
   persist();
 }
-function loadStage(seed, reg, practice = false) {
-  road = practice ? testRoad() : buildStage(seed >>> 0, reg);
+function loadStage(seed, reg, practice = false, weather) {
+  road = practice ? testRoad() : buildStage(seed >>> 0, reg, weather ?? weatherFor(seed >>> 0, reg));
   dress(road.region ?? regions[0]);
   outlook();
   world.dispose();
@@ -435,10 +459,11 @@ function loadStage(seed, reg, practice = false) {
   race = practice ? null : startClock();
   restart();
 }
+// A fresh special has the sky and time of day chosen on the rally screen.
 function changeRoad(practice) {
   let seed = freshSeed();
   if (seed === road.seed) seed = (seed + 1) >>> 0;
-  loadStage(seed, region, practice);
+  loadStage(seed, region, practice, chooseWeather(seed, region, save.opts.sky, save.opts.time));
 }
 // The personal best for this road and car, replayed from its 10 Hz tape.
 function loadGhost() {
@@ -505,7 +530,9 @@ function finishRun() {
 function shareLink() {
   if (!road.notes) return;
   const url =
-    location.href.split(/[?#]/)[0] + '?seed=' + road.seed + '&rally=' + road.region.id + '&car=' + chassis.id;
+    location.href.split(/[?#]/)[0] +
+    '?seed=' + road.seed + '&rally=' + road.region.id + '&car=' + chassis.id +
+    (road.custom ? '&weather=' + road.custom : '');
   try {
     history.replaceState(null, '', url);
   } catch {}
@@ -524,12 +551,59 @@ function openMenu() {
 // Rows of the pause menu, or of Options when opened from the main menu. Each
 // row is [label, value, action, extra]: extra is a 0 to 1 level drawn as a
 // meter, or { page } for a row that opens a sub-menu.
-const panelPages = { audio: 'Audio', controls: 'Controls', game: 'Game' };
+// A row's extra can also be { note }, a line shown under the list while the
+// row is highlighted.
+const panelPages = {
+  car: 'Tyres and assists', audio: 'Audio', controls: 'Controls', game: 'Game',
+  wheel: 'Wheel setup', gates: 'Gearbox and H-pattern', force: 'Force feedback and tuning',
+};
 function panelRows() {
   const percent = (v) => Math.round(v * 100) + '%';
   const back = ['Back', null, (k) => k === 'accept' && closePage()];
   const page = (id) => [panelPages[id], null, (k) => k === 'accept' && openPage(id), { page: id }];
   const cycle = (value, d, n) => (value + (d || 1) + n) % n;
+  if (wheelPages.includes(panelPage)) return wheelRows(back, page);
+  if (panelPage === 'car') {
+    // Tyres go on before the start; the assists switch at any time.
+    const fixed = started || mode === 'mp';
+    return [
+      back,
+      [
+        'Tyres',
+        tyreLabel(),
+        (k, d) => (fixed ? toast(mode === 'mp' ? 'TYRES ARE FITTED IN THE GARAGE' : 'TYRES ARE FITTED ON THE START LINE') : changeTyre(d || 1)),
+        { note: tyre.blurb },
+      ],
+      [
+        'Traction control',
+        tcNames[setup.tc],
+        (k, d) => (setup.tc = cycle(setup.tc, d, tcNames.length)),
+        {
+          note: [
+            'THE DRIVEN WHEELS SPIN AS FAR AS YOUR RIGHT FOOT LETS THEM',
+            'CUTS THE ENGINE ONLY ON HEAVY WHEELSPIN. THE CAR STILL SLIDES',
+            'CUTS THE ENGINE AS SOON AS A DRIVEN WHEEL SPINS',
+          ][setup.tc],
+        },
+      ],
+      [
+        'Anti-lock brakes',
+        setup.abs ? 'ON' : 'OFF',
+        () => (setup.abs = !setup.abs),
+        {
+          note: setup.abs
+            ? 'EASES A BRAKE BEFORE ITS WHEEL LOCKS. THE HANDBRAKE STILL LOCKS'
+            : 'A HARD PEDAL LOCKS THE WHEELS, AND LOCKED FRONTS DO NOT STEER',
+        },
+      ],
+      [
+        'Countersteer assist',
+        setup.assist ? 'ON' : 'OFF',
+        () => (setup.assist = !setup.assist),
+        { note: setup.assist ? 'IN A SLIDE THE STICK STEERS EITHER SIDE OF THE ROAD AHEAD' : 'THE STICK IS THE STEERING WHEEL AND NOTHING ELSE' },
+      ],
+    ];
+  }
   if (panelPage === 'audio') {
     const level = (label, key, preview) => [
       label,
@@ -568,9 +642,9 @@ function panelRows() {
         (k, d) => (setup.sensitivity = clamp(setup.sensitivity + d * 0.05, 0.5, 1.5)),
       ],
       ['Stick dead zone', percent(setup.deadzone), (k, d) => (setup.deadzone = clamp(setup.deadzone + d * 0.01, 0.01, 0.3))],
-      ['Countersteer assist', setup.assist ? 'ON' : 'OFF', () => (setup.assist = !setup.assist)],
       ['Steering lock', setup.speedLock ? 'BY SPEED' : 'FULL', () => (setup.speedLock = !setup.speedLock)],
-      ['Gearbox', setup.manual ? 'MANUAL' : 'AUTO', () => (setup.manual = !setup.manual)],
+      gearboxRow(),
+      page('wheel'),
       ['Vibration', vibration ? 'ON' : 'OFF', () => (vibration = !vibration)],
       [
         'Shift light',
@@ -613,7 +687,7 @@ function panelRows() {
     rows.push([race ? 'Retry special' : 'Restart test', null, (k) => k === 'accept' && restart()]);
   if (quick) rows.push(['New special', null, (k) => k === 'accept' && changeRoad(false)]);
   if (quick) rows.push([race ? 'Practice loop' : 'Return to specials', null, (k) => k === 'accept' && changeRoad(!!race)]);
-  rows.push(page('audio'), page('controls'), page('game'));
+  rows.push(page('car'), page('audio'), page('controls'), page('game'));
   if (!screen) rows.push([mode === 'mp' ? 'Leave the race' : 'Main menu', null, (k) => k === 'accept' && openMenu()]);
   return rows;
 }
@@ -624,8 +698,31 @@ function openPage(id) {
 // Back to the top level, with the sub-menu just left highlighted.
 function closePage() {
   const from = panelPage;
-  panelPage = '';
+  if (wheelPages.includes(from)) {
+    panelPage = from === 'wheel' ? 'controls' : 'wheel';
+    selection = panelRows().findIndex((row) => row[3]?.page === from);
+    return;
+  }
+  // A page opened from the start line or the garage goes back there.
+  if (panelFrom === 'grid') return pause(false);
+  if (panelFrom === 'garage') screen = 'garage';
+  panelPage = panelFrom = '';
   selection = max(0, panelRows().findIndex((row) => row[3]?.page === from));
+}
+// Tyres and assists on its own, from the start line or the garage.
+function openSetup(from) {
+  if (from === 'garage') screen = 'options';
+  else pause(true);
+  panelPage = 'car';
+  panelFrom = from;
+  selection = 1;
+}
+// Fits the next tyre and puts the car back on the line, leaving the menu open.
+function changeTyre(turn) {
+  const keep = [paused, selection, panelPage, panelFrom];
+  cycleTyre(turn);
+  restart();
+  [paused, selection, panelPage, panelFrom] = keep;
 }
 function panelCommand(key) {
   const rows = panelRows();
@@ -651,8 +748,45 @@ function recover() {
   car = spawn(x, z, p.yaw);
   tell('BACK ON TRACK');
 }
+// Where the player is, for the menu sounds: a screen and its page, the pause
+// menu, the start line or the results. Null while driving or in a replay.
+const menuPlace = () =>
+  screen === 'replay'
+    ? null
+    : screen
+      ? screen + '/' + panelPage
+      : paused
+        ? 'pause/' + panelPage
+        : !started
+          ? 'grid'
+          : race?.phase === 'finished'
+            ? 'results'
+            : null;
 function command(key) {
   if (!key) return;
+  const from = menuPlace();
+  act(key);
+  if (audio && !muted) audio.blips.play(menuSound(key, from, menuPlace()));
+}
+// The sound a key makes, given where it was pressed and where it led.
+function menuSound(key, from, to) {
+  if (!from && !to) return;
+  const still = ['grid', 'results'],
+    leaving = key === 'back' || key === 'pause';
+  if (from === to) {
+    if (key === 'up' || key === 'down') return 'move';
+    // The volume rows answer with a sound of their own.
+    if (key === 'left' || key === 'right') return from.endsWith('/audio') ? null : 'turn';
+    if (still.includes(from)) return ['fav', 'view', 'next', 'share'].includes(key) ? 'turn' : null;
+    return key === 'accept' ? 'accept' : leaving ? 'back' : 'turn';
+  }
+  if (key === 'pause' && paused) return 'open';
+  if (!from) return 'back';
+  if (!to) return key === 'replay' ? 'accept' : 'back';
+  if (to === 'grid' && from !== 'results' && !from.startsWith('pause')) return 'start';
+  return leaving ? 'back' : 'accept';
+}
+function act(key) {
   if (screen === 'replay') {
     if (key === 'view') replay.shift++;
     else if (['accept', 'back', 'pause', 'replay'].includes(key)) screen = null;
@@ -692,9 +826,10 @@ function command(key) {
     }
   }
   // Tyres are chosen on the start line, once the road and weather are known.
+  // The assists share their menu.
   if (grid && key === 'fav') {
-    cycleTyre(1);
-    restart();
+    openSetup('grid');
+    return;
   }
   if (done && key === 'fav' && mode !== 'champ') toast(toggleFavourite(road) ? 'STAGE SAVED' : 'STAGE REMOVED');
   // The daily special and a championship season fix the car.
@@ -733,11 +868,26 @@ window.onkeydown = (e) => {
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
   if (e.repeat) return;
   padMode = false;
+  if (wheel.capture) {
+    if (e.code === 'Escape' || e.code === 'Backspace') wheel.cancel();
+    return;
+  }
+  if (wheelPages.includes(panelPage) && e.code === 'Delete') {
+    const name = panelRows()[selection][3]?.bind;
+    if (name) {
+      wheel.clear(name);
+      storeOptions();
+    }
+    return;
+  }
   keys.add(e.code);
   if (e.code === 'KeyE') shiftKeys.up = true;
   if (e.code === 'KeyQ') shiftKeys.down = true;
   enableAudio();
-  if (screen === 'seed' && /^(Digit|Numpad)\d$/.test(e.code)) seedDigit(Number(e.code.at(-1)));
+  if (screen === 'seed' && /^(Digit|Numpad)\d$/.test(e.code)) {
+    seedDigit(Number(e.code.at(-1)));
+    if (!muted) audio?.blips.play('turn');
+  }
   if (debugKey(e.code)) return;
   command(binds[e.code]);
 };
@@ -769,24 +919,37 @@ window.onpointerdown = () => {
   const pads = Array.from(navigator.getGamepads?.() || []);
   lights.connect(shiftLight, pads.some((p) => p?.connected && /dualsense|054c/i.test(p.id)));
 };
-window.onblur = () => {
+function loseFocus() {
   keys.clear();
-  if (started) pause(true);
-};
+  wheel.cancel();
+  wheel.disarm();
+  if (started && !paused) pause(true);
+}
+window.onblur = loseFocus;
+window.addEventListener('pagehide', wheel.disarm);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && started) pause(true);
+  if (document.hidden) loseFocus();
 });
 function poll() {
-  const pads = Array.from(navigator.getGamepads?.() || []).filter((p) => p?.connected);
+  const all = Array.from(navigator.getGamepads?.() || []).filter((p) => p?.connected);
+  const learning = !!wheel.capture, sim = wheel.poll(all);
+  if (sim.learned) storeOptions();
+  if (sim.lost && !screen && !paused && started) pause(true);
+  if (!learning && !screen && !wheelPages.includes(panelPage)) {
+    if (sim.pause && !sim.lost) command('pause');
+    if (sim.view) command('view');
+    if (!audio && sim.gas > 0.03) enableAudio();
+  }
+  const pads = all.filter((p) => !sim.owns(p));
   const p =
     pads.find((p) => p.index === padIndex && p.mapping === 'standard') ||
     pads.find((p) => p.mapping === 'standard' && /dualsense|054c|wireless controller/i.test(p.id)) ||
     pads.find((p) => p.mapping === 'standard');
-  unsupported = !p && pads.length > 0;
+  unsupported = !p && pads.length > 0 && !Object.keys(wheel.bindings()).length && wheel.options.source === 'browser';
   rumble.pad = p ?? null;
   if (padIndex !== null && p?.index !== padIndex) {
-    pause(true);
-    padLost = true;
+    padLost = !all.some((p) => p.index === padIndex);
+    if (padLost && !paused && !screen) pause(true);
     padMode = false;
     previous = [];
     padIndex = null;
@@ -820,18 +983,22 @@ function poll() {
       [8, 'share'],
       [5, 'replay'],
     ]) {
-      if (b[i] && !previous[i] && !reconnecting) command(name);
+      if (!learning && b[i] && !previous[i] && !reconnecting) command(name);
     }
   }
   previous = b;
   const key = (a, b) => Number(keys.has(a) || keys.has(b));
   const trigger = (i) => clamp(((p?.buttons[i]?.value || 0) - 0.025) / 0.975, 0, 1);
-  input.gas = max(trigger(7), key('KeyW', 'ArrowUp'));
-  input.brake = max(trigger(6), key('KeyS', 'ArrowDown'));
+  input.gas = max(sim.gas || 0, trigger(7), key('KeyW', 'ArrowUp'));
+  input.brake = max(sim.brake || 0, trigger(6), key('KeyS', 'ArrowDown'));
+  input.clutch = sim.clutch || 0;
+  input.gate = sim.gate;
+  input.throttle = sim.throttle;
   const keyboard = key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft');
-  input.steer = keyboard ? keyboard * setup.sensitivity : axis;
+  input.wheel = sim.wheel && !keyboard && !axis;
+  input.steer = keyboard ? keyboard * setup.sensitivity : input.wheel ? sim.steer : axis;
   input.steer = clamp(input.steer, -1, 1);
-  input.hand = !!b[0] || keys.has('Space');
+  input.hand = b[0] || keys.has('Space') ? 1 : sim.hand || 0;
   // Manual gearbox, like a sequential lever on the right stick: pull back
   // to change up, push forward to change down. Each throw changes one gear
   // and the stick must come back towards the centre before the next.
@@ -840,10 +1007,10 @@ function poll() {
   const pull = leverArmed && lever > 0.65,
     push = leverArmed && lever < -0.65;
   if (pull || push) leverArmed = false;
-  input.up ||= pull || shiftKeys.up;
-  input.down ||= push || shiftKeys.down;
+  input.up ||= pull || shiftKeys.up || sim.up;
+  input.down ||= push || shiftKeys.down || sim.down;
   shiftKeys.up = shiftKeys.down = false;
-  if (!b[2] && !keys.has('KeyR')) {
+  if (!b[2] && !keys.has('KeyR') && !(sim.recover > 0.5)) {
     recovered = false;
     recoverTimer = 0;
   } else if (!recovered && !paused) recoverTimer = max(0.001, recoverTimer);
@@ -939,6 +1106,19 @@ function update(dt) {
   if (car.near.d > 10.5) recover();
 }
 function paint() {
+  if (screen === 'garage' || screen === 'tune') {
+    // The right stick, or W A S D, moves the camera around the car.
+    const pad = padIndex === null ? null : navigator.getGamepads?.()[padIndex],
+      key = (code) => Number(keys.has(code));
+    garage(performance.now(), [(pad?.axes[2] || 0) + key('KeyD') - key('KeyA'), (pad?.axes[3] || 0) + key('KeyS') - key('KeyW')]);
+    garageLit = true;
+    hud(car);
+    return;
+  }
+  if (garageLit) {
+    outlook();
+    garageLit = false;
+  }
   // Menus slowly circle the selected car on the start line.
   const shot = screen === 'replay' ? replayCamera() : null,
     subject = shot ? replay.body : car,
@@ -988,7 +1168,7 @@ function paint() {
     : grid
       ? [1.87, 1.24, 2.03][gridView]
       : roof
-        ? car.y - bodyPitch * dist + 1.63 - car.landing
+        ? car.y + car.heave - bodyPitch * dist + 1.63
         : car.y - car.cameraSlope * dist * 0.74 + chase[1] - v * 0.003 + shake * 0.06 - car.landing * 0.7;
   const eye = [car.x - dist * sin(a), height, car.z - dist * cos(a)];
   if (grid) {
@@ -1011,18 +1191,30 @@ function paint() {
     sky.globalCompositeOperation = 'multiply';
     rect(sky, css(cond.light), 0, 0, 320, 180);
     sky.globalCompositeOperation = 'source-over';
-    if (haze[road.weather])
-      rect(sky, css(mist, haze[road.weather]), 0, 0, 320, 180);
+    const thick = haze[cond.kind ?? road.weather];
+    if (thick) rect(sky, css(mist, thick), 0, 0, 320, 180);
   }
   if (cond.lamps) {
     // Lamps sit across the nose, about 1.9 m ahead of the car's centre.
     const fx = sin(subject.yaw),
       fz = cos(subject.yaw);
-    render.lamp(subject.x + fx * 1.9, subject.y + 0.6, subject.z + fz * 1.9, fx, fz, 1, grid ? 0.35 : 0);
+    // A broken headlamp leaves the beam of the other, from its side of the
+    // nose. With both gone only the night is left.
+    const [left, right] = subject.lights?.front ?? [true, true],
+      side = 0.55 * (right - left);
+    render.lamp(
+      subject.x + fx * 1.9 + fz * side,
+      subject.y + 0.6,
+      subject.z + fz * 1.9 - fx * side,
+      fx,
+      fz,
+      left && right ? 1 : left || right ? 0.6 : 0.001,
+      grid ? 0.35 : 0,
+    );
   }
   render.begin(view.eye, view.a, view.pitch, view.lens, grid);
   world(view.eye, view.a);
-  drawCar(subject, false, race ? [...race.dent, race.dirt] : null);
+  drawCar(subject, false, shot ? replay.wear : race);
   if (ghost && !orbit && (race.phase === 'running' || race.phase === 'countdown') && placeGhost()) {
     render.ghost(true);
     drawCar(ghost.body, true);
@@ -1037,7 +1229,9 @@ function paint() {
 }
 // Rumble only while a pad drives a live run: never in menus, pause or the countdown.
 function vibrate(now) {
-  const live = vibration && padMode && !screen && !paused && started && (!race || race.phase === 'running');
+  const driving = !screen && !paused && started && (!race || race.phase === 'running');
+  wheel.frame(car, driving && input.wheel && !document.hidden && document.hasFocus() && (!debugOn || timeScale > 0));
+  const live = vibration && padMode && driving;
   rumble.frame(now, live ? rumble.slide(car) : 0, live, live ? rumble.front(car) : null);
   // The lightbar follows the rev counter from the countdown on, so a launch can be revved.
   lights.frame(now, car.rpm, shiftLight && padMode && !screen && !paused && started);

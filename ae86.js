@@ -278,7 +278,7 @@ function paintTrueno(kit, tile) {
   });
 }
 
-function truenoDetails({ m, body, dim, exhaust }) {
+function truenoDetails({ factoryWing = true, m, body, dim, exhaust }) {
   const lamps = new Mesh(),
     black = 0x10121a;
   for (const s of [-1, 1]) {
@@ -312,10 +312,12 @@ function truenoDetails({ m, body, dim, exhaust }) {
     lamps.tri(end, lid, c, dim(body, 0.8));
     lamps.tri(hinge, tip, d, dim(body, 0.77));
     lamps.quad(a, b, c, d, 0xffffff, truenoAE86.tiles.front, 0.64 / 1.84, 0.092 / 0.7, 0.6 / 1.84, 0.001 / 0.7);
-    // The thin rubber hatch lip and black chin wrap around both corners.
-    m.quad(p(0, 0.965, -1.882), p(0.73, 0.951, -1.866), p(0.742, 0.977, -1.992), p(0, 0.997, -2.024), 0x373a46);
-    m.quad(p(0, 0.997, -2.024), p(0.742, 0.977, -1.992), p(0.74, 0.937, -1.967), p(0, 0.95, -2.007), black);
-    m.tri(p(0.73, 0.951, -1.866), p(0.742, 0.977, -1.992), p(0.74, 0.937, -1.967), black);
+    if (factoryWing) {
+      // The thin rubber hatch lip wraps around both corners.
+      m.quad(p(0, 0.965, -1.882), p(0.73, 0.951, -1.866), p(0.742, 0.977, -1.992), p(0, 0.997, -2.024), 0x373a46);
+      m.quad(p(0, 0.997, -2.024), p(0.742, 0.977, -1.992), p(0.74, 0.937, -1.967), p(0, 0.95, -2.007), black);
+      m.tri(p(0.73, 0.951, -1.866), p(0.742, 0.977, -1.992), p(0.74, 0.937, -1.967), black);
+    }
     const edge = [
       p(0.785, 0.172, 1.575),
       p(0.764, 0.151, 1.914),

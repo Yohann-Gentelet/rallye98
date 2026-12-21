@@ -846,10 +846,30 @@ function gravelSpray(render) {
     particles = [],
     mesh = new Mesh(),
     buffer = render.upload(mesh);
-  let emitted = 0;
+  let emitted = 0,
+    vented = 0;
   function clear() {
     particles.length = 0;
-    emitted = 0;
+    emitted = vented = 0;
+  }
+  // A puff rising from the car at `along` metres ahead of its middle.
+  function puff(c, along, color, size) {
+    const a = cos(c.yaw),
+      b = sin(c.yaw),
+      across = (r() - 0.5) * 0.9;
+    particles.push({
+      x: c.x + across * a + along * b,
+      y: c.y + 0.75,
+      z: c.z + along * a - across * b,
+      dx: c.speed * sin(c.course) * 0.35 + (r() - 0.5) * 0.8,
+      dy: 1.1 + r() * 1.2,
+      dz: c.speed * cos(c.course) * 0.35 + (r() - 0.5) * 0.8,
+      dust: true,
+      age: 0,
+      life: 0.45 + r() * 0.3,
+      size,
+      color,
+    });
   }
   function tick(c, dt) {
     for (let i = particles.length - 1; i >= 0; i--) {
@@ -863,6 +883,20 @@ function gravelSpray(render) {
       p.y += dt * p.dy;
       p.z += dt * p.dz;
       if (!p.dust) p.dy -= 9.81 * dt;
+    }
+    // Steam from a leaking radiator for as long as there is coolant to lose,
+    // more of it once the engine boils, and oil smoke from a damaged engine.
+    const parts = c.parts,
+      bay = chassis.midEngine ? -1.5 : 1.5;
+    if (parts) {
+      const steam = c.coolant > 0 ? 5 * parts.radiator + (c.temp > tempHot ? 4 : 0) : 0,
+        smoke = 5 * max(0, parts.engine - 0.3);
+      vented += dt * (steam + smoke);
+      while (vented >= 1) {
+        vented--;
+        if (r() * (steam + smoke) < steam) puff(c, 1.7, r() > 0.5 ? 0xf2f5f7 : 0xd3dade, 0.05 + r() * 0.06);
+        else puff(c, bay, r() > 0.5 ? 0x33363c : 0x54585f, 0.05 + r() * 0.07);
+      }
     }
     const speed = abs(c.speed);
     if (c.airborne || speed < 3 || c.near.p.bridge) return;

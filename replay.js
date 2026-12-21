@@ -26,6 +26,8 @@ function followTape(data, body, t) {
 function startReplay(samples) {
   if (samples.length < 160) return false;
   replay = { data: Float32Array.from(samples), body: startCar(), t: 0, shift: 0, pace: 0 };
+  replay.wear = { dent: Array(10).fill(0), dirt: 0 };
+  replay.damageIndex = 0;
   spray.clear();
   standPieces();
   screen = 'replay';
@@ -37,9 +39,18 @@ function replayTick(dt) {
   replay.t += dt * 10;
   if (replay.t >= n) {
     replay.t = 0;
+    replay.damageIndex = 0;
+    replay.wear.dent = Array(10).fill(0);
+    b.lights = { front: [true, true], rear: [true, true] };
     spray.clear();
     standPieces();
   }
+  while (race.damageLog[replay.damageIndex]?.time <= replay.t / 10) {
+    const entry = race.damageLog[replay.damageIndex++];
+    replay.wear.dent = entry.dent;
+    if (entry.lights) b.lights = entry.lights;
+  }
+  replay.wear.dirt = race.dirt * replay.t / n;
   const px = b.x,
     pz = b.z,
     pyaw = b.yaw;

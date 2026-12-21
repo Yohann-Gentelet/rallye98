@@ -93,6 +93,14 @@ function createEngine(ctx, out) {
     drift = ctx.createBufferSource(),
     slow = ctx.createBiquadFilter(),
     wobble = ctx.createGain(),
+    // Damage. `stumble` drops the note for each cycle a cylinder fails to
+    // fire in. A crushed exhaust blows at its split joints: `rasp` is noise
+    // let through in time with the firing pulses.
+    stumble = ctx.createGain(),
+    hiss = ctx.createBufferSource(),
+    band = ctx.createBiquadFilter(),
+    rasp = ctx.createGain(),
+    pulse = ctx.createGain(),
     buffer = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate),
     waves = new Map();
   const samples = buffer.getChannelData(0);
@@ -105,7 +113,20 @@ function createEngine(ctx, out) {
   wobble.gain.value = 0;
   osc.frequency.value = 8;
   osc.connect(level);
-  level.connect(tone);
+  level.connect(stumble);
+  stumble.connect(tone);
+  band.type = 'bandpass';
+  band.frequency.value = 420;
+  band.Q.value = 0.7;
+  rasp.gain.value = 0;
+  pulse.gain.value = 0;
+  hiss.buffer = buffer;
+  hiss.loop = true;
+  hiss.connect(band);
+  band.connect(rasp);
+  rasp.connect(out);
+  osc.connect(pulse);
+  pulse.connect(rasp.gain);
   tone.connect(filter);
   filter.connect(out);
   drift.buffer = buffer;
@@ -115,13 +136,17 @@ function createEngine(ctx, out) {
   wobble.connect(osc.detune);
   osc.start();
   drift.start();
+  hiss.start(0, 1.3);
   let playing = null,
     voice = voices[206],
     // Workshop parts: a freer exhaust is louder and brighter, a hotter
     // engine build idles less evenly.
     pipe = 0,
-    cam = 0;
-  function play(car, rpm, load) {
+    cam = 0,
+    nextMiss = 0;
+  // `misfire` is the share of the engine's cycles in which a cylinder fails
+  // to fire and `crushed` how far the exhaust is flattened, each 0 to 1.
+  function play(car, rpm, load, misfire = 0, crushed = 0) {
     const t = ctx.currentTime,
       set = (p, v) => p.setTargetAtTime(v, t, 0.034);
     if (car !== playing) {
@@ -142,10 +167,24 @@ function createEngine(ctx, out) {
     }
     // One cycle is two turns of the crank.
     set(osc.frequency, rpm / 120);
-    set(filter.frequency, 205 + (rpm * 0.115 + load * 760) * voice.bright * (1 + 0.18 * pipe));
+    // A flattened pipe muffles the note and booms.
+    set(filter.frequency, 205 + (rpm * 0.115 + load * 760) * voice.bright * (1 + 0.18 * pipe) * (1 - 0.5 * crushed));
+    set(tone.frequency, voice.formant[0] * (1 - 0.35 * crushed));
+    set(tone.gain, voice.formant[2] + 2 * pipe + 5 * crushed);
+    set(pulse.gain, 5 * crushed * (0.3 + 0.7 * load));
+    // A miss is a hole one or two cycles long, at random: `misfire` of them
+    // for every cycle the engine turns.
+    if (misfire > 0 && t >= nextMiss) {
+      const cycle = 120 / rpm,
+        hole = cycle * (Math.random() < 0.3 ? 2 : 1);
+      stumble.gain.cancelScheduledValues(t);
+      stumble.gain.setValueAtTime(0.2, t);
+      stumble.gain.setTargetAtTime(1, t + hole, 0.008);
+      nextMiss = t + hole + (cycle * -Math.log(1 - Math.random())) / misfire;
+    }
     // The filtered noise is about 0.018 RMS, and an engine runs most
     // unevenly at idle.
-    set(wobble.gain, ((voice.lump + 4 * cam) / 0.018) * (1.5 - rpm / 7600));
+    set(wobble.gain, ((voice.lump + 4 * cam + 30 * misfire) / 0.018) * (1.5 - rpm / 7600));
   }
   return { play };
 }

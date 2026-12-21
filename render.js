@@ -66,32 +66,47 @@ function createRenderer(scene, atlas) {
     uniform vec3 eye,origin;
     uniform float lens;
     uniform vec4 wear;
+    uniform vec3 leftSide,rightSide;
+    uniform float dirt,damaged;
     varying vec3 color,uv,spot;
-    varying float tile,depth,grime,nose;
+    varying float tile,depth,grime,nose,flankSide;
     void main(){
       // Cosmetic damage: crumple the nose, tail or flanks of a car mesh.
       vec3 q=position;
-      if(wear.x+wear.y+wear.z>0.){
-        float h=sin(q.x*17.3+q.y*31.7+q.z*11.1);
-        float f=smoothstep(1.15,2.1,q.z)*wear.x,r=smoothstep(1.15,2.1,-q.z)*wear.y;
-        float s=smoothstep(.45,.9,abs(q.x))*wear.z;
-        q.z+=(r-f)*(.15+.09*h);
-        q.y+=(f+r)*(.05*h-.03);
-        q.x-=sign(q.x)*s*(.05+.04*h);
+      float shade=1.;
+      if(damaged>.5){
+        // Sample the undamaged shell so trim, lamps and body share folds.
+        vec2 ends=mix(wear.xy,wear.zw,smoothstep(-.65,.65,q.x));
+        float end=q.z>0.?ends.x:ends.y;
+        float reach=smoothstep(.78,2.04,abs(q.z));
+        float crush=end*reach;
+        vec3 side=q.x<0.?leftSide:rightSide;
+        float flank=mix(side.y,q.z<0.?side.x:side.z,smoothstep(0.,1.35,abs(q.z)));
+        flank*=smoothstep(.38,.85,abs(q.x))*(1.-smoothstep(.8,1.34,q.y));
+        float fold=sin(q.z*13.+q.x*3.+q.y*5.);
+        float crease=sin(q.y*19.+q.z*3.+q.x*2.);
+        // Compress the bumper, buckle the deck behind it and fold the
+        // lower panels inward. Leave the roof and wheel hubs in place.
+        float buckle=end*4.*reach*(1.-reach)*smoothstep(.38,.76,q.y);
+        q.z-=sign(q.z)*crush*(.39+.045*crease);
+        q.y+=buckle*(.14+.065*fold)-crush*crush*.105+flank*.045*fold;
+        q.x-=sign(q.x)*(flank*(.19+.045*crease)+crush*.055);
+        shade-=min(.48,(crush+flank)*(.26-.16*crease)+buckle*(.12-.1*fold));
       }
       // Dirt builds up from the sills.
-      grime=wear.w*(1.-smoothstep(.12,1.2,position.y))*(.75+.25*sin(position.z*9.+position.y*23.));
+      grime=dirt*(1.-smoothstep(.12,1.2,position.y))*(.75+.25*sin(position.z*9.+position.y*23.));
       vec3 world=model*q+origin;
       spot=world;
       // The front of a car mesh, where its headlamp lenses are.
       nose=smoothstep(1.45,1.6,position.z);
+      flankSide=position.x;
       vec3 p=view*(world-eye);
       float w=p.z;
       vec2 proj=p.xy*lens;
       if(w>0.15)proj=mix(proj,floor(proj/w+.5)*w,.72);
       gl_Position=vec4(proj/vec2(160.,90.),1.001*w-.22,w);
       depth=w;
-      color=tint;tile=material.z;
+      color=tint*shade;tile=material.z;
       // Half-affine texturing for the period wobble. Tree billboards (tiles
       // 3 to 6) are tall quads met at close range, where that shears each
       // triangle's copy of the tree apart, so they stay perspective-correct.
@@ -109,9 +124,9 @@ function createRenderer(scene, atlas) {
     uniform vec3 fog,light,mud,eye,head;
     uniform vec2 range;
     uniform vec4 lamp;
-    uniform float ghost,emit,beam,spill,lenses;
+    uniform float ghost,emit,beam,spill,lenses,keep;
     varying vec3 color,uv,spot;
-    varying float tile,depth,grime,nose;
+    varying float tile,depth,grime,nose,flankSide;
     // Light from the car's headlamps reaching this point. \`head\` is the
     // middle of the lamps, \`lamp.zw\` the way the car faces.
     float headlamps(){
@@ -143,6 +158,8 @@ function createRenderer(scene, atlas) {
       vec2 tc=fract(uv.xy/uv.z);
       vec4 tex=texture2D(atlas,(grid+(.5+tc*255.)/256.)/vec2(16.,16.));
       if(tex.a<.5)discard;
+      // One side of the car only: the lamps that still work.
+      if(keep*flankSide<0.)discard;
       // Lit headlamps: only the pale warm lenses on a car's nose pass.
       if(lenses>.5&&(nose<.5||tex.r<.97||tex.g<.78||tex.r-tex.b<.04))discard;
       vec3 c=tex.rgb*color;
@@ -155,7 +172,7 @@ function createRenderer(scene, atlas) {
         c=mix(c,vec3(.5,.84,1.),.55);
       }
       // Time of day tints everything but lit lamps. Weather sets the fog.
-      float glow=beam>0.?headlamps():0.;
+      float glow=beam>0.?beam*headlamps():0.;
       // A little light around the car on the start line, from the floodlights there.
       glow+=spill*(1.-smoothstep(2.,6.,length(spot.xz-head.xz)));
       c*=mix(light+glow*vec3(1.,.92,.74),vec3(1.),emit);
@@ -189,10 +206,15 @@ function createRenderer(scene, atlas) {
     'emit',
     'beam',
     'wear',
+    'leftSide',
+    'rightSide',
+    'dirt',
+    'damaged',
     'lamp',
     'head',
     'spill',
     'lenses',
+    'keep',
   ])
     loc[n] = g.getUniformLocation(program, n);
   g.uniform3f(loc.fog, 0.69, 0.815, 0.86);
@@ -263,7 +285,15 @@ function createRenderer(scene, atlas) {
     range: (near, far) => g.uniform2f(loc.range, near, far),
     mud: (color) => g.uniform3fv(loc.mud, color),
     emit: (amount) => g.uniform1f(loc.emit, amount),
-    wear: (front = 0, rear = 0, side = 0, dirt = 0) => g.uniform4f(loc.wear, front, rear, side, dirt),
+    wear: (state) => {
+      const d = state?.dent;
+      g.uniform1f(loc.dirt, state?.dirt ?? 0);
+      g.uniform1f(loc.damaged, d?.some(Boolean) ? 1 : 0);
+      if (!d) return;
+      g.uniform4f(loc.wear, d[0], d[1], d[2], d[3]);
+      g.uniform3f(loc.leftSide, d[4], d[5], d[6]);
+      g.uniform3f(loc.rightSide, d[7], d[8], d[9]);
+    },
     // Headlamps at (x, y, z) pointing along (dx, dz). \`spill\` lights the car itself.
     lamp: (x, y, z, dx, dz, on, spill = 0) => {
       lampsOn = !!on;
@@ -274,6 +304,8 @@ function createRenderer(scene, atlas) {
     },
     lampsOn: () => lampsOn,
     lenses: (on) => g.uniform1f(loc.lenses, on ? 1 : 0),
+    // Draw only the left (-1) or right (1) half of a mesh, or all of it (0).
+    half: (side) => g.uniform1f(loc.keep, side),
     // Replace one 256 px tile of the atlas, for liveries.
     patch: (tile, image) =>
       g.texSubImage2D(g.TEXTURE_2D, 0, (tile % 16) * 256, floor(tile / 16) * 256, g.RGBA, g.UNSIGNED_BYTE, image),

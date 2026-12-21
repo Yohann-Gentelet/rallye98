@@ -249,7 +249,7 @@ function paintRX7(kit, tile) {
   });
 }
 
-function rx7Details({ m, body, dim, exhaust }) {
+function rx7Details({ factoryWing = true, m, body, dim, exhaust }) {
   const raised = new Mesh(),
     black = 0x14141c;
   for (const s of [-1, 1]) {
@@ -276,29 +276,30 @@ function rx7Details({ m, body, dim, exhaust }) {
     }
     m.quad(...mirror.at(-1), shade(0.78));
 
-    // Swept wing pedestals, with the blade between their raised tips.
-    const fin = (x) => [
-      p(x, 0.838, -1.555),
-      p(x, 0.846, -1.896),
-      p(x, 1.018, -2.04),
-      p(x, 1.055, -2.01),
-      p(x, 1.05, -1.912),
-      p(x, 0.918, -1.727),
-    ];
-    const inner = fin(0.56),
-      outer = fin(0.665);
-    for (let j = 1; j < inner.length; j++) {
-      const k = (j + 1) % inner.length;
-      if (k) {
-        m.tri(inner[0], inner[j], inner[k], shade(0.64));
-        m.tri(outer[0], outer[j], outer[k], shade(0.85));
+    if (factoryWing) {
+      // Swept wing pedestals, with the blade between their raised tips.
+      const fin = (x) => [
+        p(x, 0.838, -1.555),
+        p(x, 0.846, -1.896),
+        p(x, 1.018, -2.04),
+        p(x, 1.055, -2.01),
+        p(x, 1.05, -1.912),
+        p(x, 0.918, -1.727),
+      ];
+      const inner = fin(0.56),
+        outer = fin(0.665);
+      for (let j = 1; j < inner.length; j++) {
+        const k = (j + 1) % inner.length;
+        if (k) {
+          m.tri(inner[0], inner[j], inner[k], shade(0.64));
+          m.tri(outer[0], outer[j], outer[k], shade(0.85));
+        }
+        m.quad(inner[j], outer[j], outer[k], inner[k], shade([0, 0.55, 0.91, 1, 0.95, 0.81][j]));
       }
-      m.quad(inner[j], outer[j], outer[k], inner[k], shade([0, 0.55, 0.91, 1, 0.95, 0.81][j]));
+      m.quad(p(0, 0.993, -1.844), p(0.648, 1.007, -1.887), p(0.648, 1.034, -2.023), p(0, 1.028, -1.997), 0xfcfcff);
+      m.quad(p(0, 1.028, -1.997), p(0.648, 1.034, -2.023), p(0.648, 1.01, -2.023), p(0, 0.996, -1.997), shade(0.47));
+      m.quad(p(0, 0.996, -1.997), p(0.648, 1.01, -2.023), p(0.648, 1.007, -1.887), p(0, 0.993, -1.844), shade(0.48));
     }
-    m.quad(p(0, 0.993, -1.844), p(0.648, 1.007, -1.887), p(0.648, 1.034, -2.023), p(0, 1.028, -1.997), 0xfcfcff);
-    m.quad(p(0, 1.028, -1.997), p(0.648, 1.034, -2.023), p(0.648, 1.01, -2.023), p(0, 0.996, -1.997), shade(0.47));
-    m.quad(p(0, 0.996, -1.997), p(0.648, 1.01, -2.023), p(0.648, 1.007, -1.887), p(0, 0.993, -1.844), shade(0.48));
-
     // Lamps hinge at the back of their covers and share the bumper tile.
     const base = p(0.493, 0.599, 1.888),
       edge = p(0.753, 0.614, 1.856),

@@ -135,9 +135,10 @@ function strikePiece(piece, x, z, yaw, vx, vz, mass) {
     reach = R.r + 0.88;
   if (d >= reach) return null;
   const n = d > 1e-6 ? [dx / d, dz / d] : [-a, -b],
+    along = (onCar[0] - x) * a + (onCar[1] - z) * b,
     depth = reach - d,
     vn = vx * n[0] + vz * n[1];
-  if (vn >= 0) return { hold: true, n, depth };
+  if (vn >= 0) return { hold: true, n, depth, along };
   // Impulse to bring the contact to rest with a little rebound, and the
   // friction that drags the piece along the car's flank.
   const meff = (mass * piece.mass) / (mass + piece.mass),
@@ -148,7 +149,7 @@ function strikePiece(piece, x, z, yaw, vx, vz, mass) {
     jt = min(0.5 * jn, meff * slip),
     t = slip > 1e-6 ? [tx / slip, tz / slip] : [0, 0];
   const total = hypot(jn, jt);
-  if (total <= piece.strength) return { hold: true, n, depth };
+  if (total <= piece.strength) return { hold: true, n, depth, along };
   // The bumper meets the piece low down and its slope lifts it a little.
   const point = [onPiece[0], piece.base[1] + clamp(0.5, piece.lo, piece.hi), onPiece[1]],
     body = { p: [...piece.p0], q: [...piece.q0], v: [0, 0, 0], w: [0, 0, 0], rest: 0, asleep: false },
@@ -158,6 +159,7 @@ function strikePiece(piece, x, z, yaw, vx, vz, mass) {
   (road.loose ??= []).push(piece);
   return {
     hold: false,
+    along,
     n,
     impulse: total,
     dvx: (jn * n[0] - jt * t[0]) / mass,

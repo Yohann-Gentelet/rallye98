@@ -288,7 +288,7 @@ function schematic(c, states, cx, cy) {
       align = side < 0 ? 'right' : 'left',
       ty = w.front ? -22 : -14;
     mono(Math.round(s.use * 100) + '%', tx, ty, color, align, 13);
-    mono((w.normal / 1000).toFixed(1) + 'kN', tx, ty + 12, cream, align, 10);
+    mono((w.normal / 1000).toFixed(1) + 'kN ' + signed(-(w.ride || 0) * 1000, 0) + 'mm', tx, ty + 12, cream, align, 10);
     mono('α' + signed(s.alpha * deg), tx, ty + 23, cream, align, 10);
     mono('κ' + signed(clamp(s.kappa, -9.99, 9.99) * 100, 0) + '%', tx, ty + 34, cream, align, 10);
     mono(s.state, tx, ty + 45, s.state === 'GRIP' ? dbg.good : s.state === 'VERGE' ? gold : hot, align, 10);

@@ -1,0 +1,120 @@
+// Run with node tests/wheel.cjs. No drivers, USB devices or server required.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const src = ['drive', 'wheel'].map((name) => fs.readFileSync(path.join(__dirname, '../' + name + '.js'), 'utf8')).join('\n');
+let socket, now = 0;
+class Bridge {
+  constructor() {
+    socket = this;
+    this.readyState = 1;
+  }
+  send(text) { this.request = JSON.parse(text); }
+  close() { this.readyState = 3; }
+  reply(devices, state = 'idle') { this.onmessage({ data: JSON.stringify({ devices, state }) }); }
+}
+const { wheelInputs, steeringForce, spawn, drive, setup } = Function('location', 'WebSocket', 'performance',
+  src + ';return {wheelInputs,steeringForce,spawn,drive,setup}')({ origin: 'http://localhost:9898' }, Bridge, { now: () => now });
+const rim = { id: 'DD', index: 4, axes: [0], buttons: [0, 0] };
+const pedals = { id: 'USB', index: 5, axes: [0], buttons: [] };
+const w = wheelInputs();
+const read = () => w.poll([rim, pedals]);
+read();
+for (const [action, direction] of [['brake', -1], ['gas', 1]]) {
+  w.begin(action);
+  pedals.axes[0] = direction;
+  read();
+  pedals.axes[0] = 0;
+  assert(read().learned);
+}
+pedals.axes[0] = -0.5;
+assert(read().brake > 0.48 && !read().gas);
+pedals.axes[0] = 1;
+assert(read().gas === 1 && !read().brake);
+w.begin('up');
+rim.buttons[0] = 1;
+assert(read().learned);
+rim.buttons[0] = 0;
+read();
+rim.buttons[0] = 1;
+assert(read().up && !read().up);
+w.begin('gear1');
+rim.buttons[0] = 0;
+w.cancel();
+assert(!w.bindings().gear1);
+
+function run(c, input, n = 1) {
+  while (n--) drive(c, { gas: 1, brake: 0, steer: 0, hand: 0, ...input }, 1 / 120);
+}
+setup.manual = true;
+const car = spawn();
+run(car, { gate: -1 }, 120);
+assert(car.neutral && car.speed === 0 && car.rpm > 3000);
+run(car, { gate: 1, clutch: 1 }, 120);
+assert(!car.neutral && car.speed === 0);
+run(car, { gate: 1 }, 120);
+assert(car.speed > 1);
+run(car, { gate: 0 });
+assert(car.neutral && car.gear === 1);
+car.lostGears.push(2);
+run(car, { gate: 2 });
+assert(car.neutral);
+run(car, { gate: 3 });
+assert(!car.neutral && car.gear === 3);
+const reverse = spawn();
+run(reverse, { gate: 0 }, 120);
+assert(reverse.gear === 0 && reverse.speed < -1);
+const seq = spawn();
+run(seq, { up: true });
+run(seq, {}, 30);
+assert.equal(seq.gear, 2);
+const launch = (clutch) => {
+  const c = spawn();
+  run(c, { clutch, gas: 0.45 }, 100);
+  return c.speed;
+};
+assert(launch(0) > launch(0.65) && launch(0.65) > launch(1));
+console.log('PASS combined pedals, sequential throws, H gates, clutch and reverse lockout');
+
+const tyre = { front: true, normal: 3000, lateral: 3000, sliding: 0 };
+const testCar = { wheels: [tyre, tyre], speed: 15 };
+const grip = steeringForce(testCar);
+assert(grip < 0);
+tyre.sliding = 4;
+assert(steeringForce(testCar) > grip);
+tyre.lateral = -3000;
+assert(steeringForce(testCar) > 0);
+assert(!steeringForce({ ...testCar, airborne: true }));
+assert(!steeringForce({ ...testCar, speed: 0 }));
+const native = wheelInputs({ source: 'local' });
+const frame = (live = true) => native.frame(testCar, live);
+const sample = (state) => {
+  socket.reply([rim], state);
+  native.poll([]);
+};
+frame();
+sample();
+native.begin('steer');
+for (const n of [-0.75, 0.8, 0]) {
+  rim.axes[0] = n;
+  frame();
+  sample();
+}
+assert.deepEqual(socket.request, [null, 0]);
+native.arm();
+frame();
+assert.deepEqual(socket.request, [4, 0]);
+sample('ready');
+frame();
+assert(socket.request[1] > 0 && socket.request[1] <= 0.05);
+sample('ready');
+frame(false);
+assert.deepEqual(socket.request, [4, 0]);
+sample('ready');
+native.options.invert = true;
+frame();
+assert(socket.request[1] < 0);
+now += 200;
+frame();
+assert(native.poll([]).lost && !native.armed && socket.readyState === 3);
+console.log('PASS tyre force, session arming, direction, pause and stale bridge cutoff');

@@ -16,9 +16,7 @@
 const hullAft = 1.18,
   hullFore = 1.08,
   hullRound = 0.88,
-  // Steel bodywork: a hard hit gives a quarter of the closing speed back,
-  // panels rub at about a third of the force that presses them together.
-  bodyBounce = 0.25,
+  // Sliding panels resist up to this fraction of the normal impulse.
   bodyRub = 0.35;
 // What a meeting of car `a` with car `b` does to `a`. Both are bodies with x,
 // z, yaw and turn (yaw rate); `a` moves at speed along course, `b` at vx, vz.
@@ -63,16 +61,27 @@ function carContact(a, specA, b, specB) {
   const lever = (r, x, z) => r[1] * x - r[0] * z,
     give = (x, z) =>
       1 / specA.mass + 1 / specB.mass + lever(ra, x, z) ** 2 / specA.inertia + lever(rb, x, z) ** 2 / specB.inertia;
-  // Panels that are only leaning on each other do not bounce.
-  const push = ((1 + (closing > 1 ? bodyBounce : 0)) * closing) / give(nx, nz),
-    tx = -nz,
+  // Crush absorbs the closing speed. Solve friction and compression
+  // together because either impulse can turn the panels back into contact.
+  const tx = -nz,
     tz = nx,
-    rub = clamp(-(ux * tx + uz * tz) / give(tx, tz), -bodyRub * push, bodyRub * push),
+    normal = give(nx, nz),
+    tangent = give(tx, tz),
+    coupling = lever(ra, nx, nz) * lever(ra, tx, tz) / specA.inertia +
+      lever(rb, nx, nz) * lever(rb, tx, tz) / specB.inertia,
+    slip = ux * tx + uz * tz,
+    stick = -(slip * normal + closing * coupling) / (normal * tangent - coupling ** 2),
+    // At the sliding limit, rub = ±bodyRub * push.
+    rub = clamp(stick, -bodyRub * closing / (normal - bodyRub * coupling),
+      bodyRub * closing / (normal + bodyRub * coupling)),
+    push = (closing - coupling * rub) / normal,
     ix = push * nx + rub * tx,
     iz = push * nz + rub * tz;
   out.dvx = ix / specA.mass;
   out.dvz = iz / specA.mass;
   out.dw = lever(ra, ix, iz) / specA.inertia;
+  out.along = (pa[0] - a.x) * fa[0] + (pa[1] - a.z) * fa[1];
+  out.peer = { dvx: -ix / specB.mass, dvz: -iz / specB.mass, dw: -lever(rb, ix, iz) / specB.inertia };
   return out;
 }
 // Move car `c` out of the overlap by its share and give it its side of the hit.
@@ -89,10 +98,7 @@ function applyContact(c, hit, clock, share = 0.5) {
     if (clock && hit.closing > 1.5) {
       clock.impact = 0.33;
       clock.knock = max(clock.knock, hit.closing);
-      // The normal points from the other car to this one.
-      const ahead = hit.nx * sin(c.yaw) + hit.nz * cos(c.yaw),
-        panel = ahead < -0.5 ? 0 : ahead > 0.5 ? 1 : 2;
-      clock.dent[panel] = min(1, clock.dent[panel] + hit.closing * 0.02);
+      dentBody(c, clock, hit.nx, hit.nz, hit.closing * 0.025, hit.along, hypot(hit.dvx, hit.dvz));
     }
   }
   c.near = road.nearest(c.x, c.z);
@@ -171,6 +177,7 @@ const netInfo = () => ({
   name: netName(),
   car: chassis.id,
   livery: liveryIndex(chassis),
+  parts: classOf(chassis) === 'JDM' ? jdmOptions(rig.steps) : undefined,
   ready: net.me.ready,
   state: net.me.state,
   time: net.me.time,
@@ -190,6 +197,7 @@ function netPeerInfo(raw) {
         .slice(0, 3) || '???',
     spec,
     livery: floor(num(o.livery, 0, liveries[spec.id].length - 1, 0)),
+    parts: classOf(spec) === 'JDM' ? tuneSteps(spec, jdmOptions(o.parts)) : null,
     ready: o.ready === true,
     state: ['lobby', 'race', 'done'].includes(o.state) ? o.state : 'lobby',
     time: Number.isFinite(o.time) && o.time > 0 ? o.time : null,
@@ -200,7 +208,15 @@ function netPeerInfo(raw) {
 function netSetupFrom(raw) {
   const o = raw && typeof raw === 'object' ? raw : {};
   if (!netModes[o.mode] || !regions.some((r) => r.id === o.region) || !Number.isFinite(o.seed)) return null;
-  return { mode: o.mode, region: o.region, stage: clamp(floor(Number(o.stage) || 0), 0, 4), seed: o.seed >>> 0 };
+  return {
+    mode: o.mode,
+    region: o.region,
+    stage: clamp(floor(Number(o.stage) || 0), 0, 4),
+    seed: o.seed >>> 0,
+    // The host's weather and time of day. 'auto' leaves them to the road.
+    sky: skyChoices.includes(o.sky) ? o.sky : 'auto',
+    time: timeChoices.includes(o.time) ? o.time : 'auto',
+  };
 }
 function netSend(message) {
   if (net.ws?.readyState === 1) net.ws.send(JSON.stringify(message));
@@ -256,6 +272,10 @@ function netConnect(first) {
   };
   attempt(0);
 }
+function netClearPeers() {
+  for (const p of net.peers.values()) p.model?.release();
+  net.peers.clear();
+}
 function netClose() {
   net.attempt++;
   clearInterval(net.timer);
@@ -265,7 +285,7 @@ function netClose() {
     ws?.close();
   } catch {}
   net.state = '';
-  net.peers.clear();
+  netClearPeers();
   net.racing = false;
   net.pending = false;
 }
@@ -314,11 +334,11 @@ function netMessage(data) {
     net.code = String(m.code).replace(/\D/g, '').slice(0, 4);
     net.lan = (Array.isArray(m.lan) ? m.lan : []).filter((a) => /^\d{1,3}(\.\d{1,3}){3}$/.test(a)).slice(0, 3);
     net.port = Number.isInteger(m.port) && m.port > 0 && m.port < 65536 ? m.port : netPort;
-    net.peers.clear();
+    netClearPeers();
     for (const p of Array.isArray(m.peers) ? m.peers.slice(0, 8) : []) netAddPeer(p?.id, p?.info);
     net.me = { ready: false, state: 'lobby', time: null };
     net.racing = false;
-    net.row = 4;
+    net.row = 6;
     mode = 'mp';
     screen = 'lobby';
     const given = netSetupFrom(m.setup);
@@ -331,6 +351,7 @@ function netMessage(data) {
     if (p) toast(p.info.name + ' JOINED');
   } else if (m.t === 'left') {
     const p = net.peers.get(m.id);
+    p?.model?.release();
     net.peers.delete(m.id);
     if (Number.isInteger(m.host)) net.host = m.host;
     if (p) toast(p.info.name + ' LEFT');
@@ -351,7 +372,7 @@ function netMessage(data) {
   } else if (m.t === 's') netSnapshot(net.peers.get(m.from), m.d);
 }
 function netAddPeer(id, info) {
-  if (!Number.isInteger(id) || id === net.id || net.peers.size >= 8) return null;
+  if (!Number.isInteger(id) || id === net.id || net.peers.has(id) || net.peers.size >= 8) return null;
   const p = { id, info: netPeerInfo(info), body: null, rig: null, snap: null, at: 0, err: [0, 0, 0], heard: 0, stale: false, spray: null };
   net.peers.set(id, p);
   return p;
@@ -372,7 +393,8 @@ function netApplySetup() {
   region = reg;
   for (let tries = 0; tries < 6; tries++) {
     try {
-      if (road.seed !== s.seed || road.region !== reg || !race) loadStage(s.seed, reg);
+      const weather = chooseWeather(s.seed, reg, s.sky, s.time);
+      if (road.seed !== s.seed || road.region !== reg || road.weather !== weather || !race) loadStage(s.seed, reg, false, weather);
       else restart();
       break;
     } catch {
@@ -390,7 +412,14 @@ function netShare() {
 }
 function netHost() {
   const reg = road.region ?? region;
-  net.setup = { mode: 'attack', region: reg.id, stage: 0, seed: (road.notes ? road.seed : freshSeed()) >>> 0 };
+  net.setup = {
+    mode: 'attack',
+    region: reg.id,
+    stage: 0,
+    seed: (road.notes ? road.seed : freshSeed()) >>> 0,
+    sky: save.opts.sky ?? 'auto',
+    time: save.opts.time ?? 'auto',
+  };
   netConnect({ t: 'host', info: netInfo(), setup: net.setup });
 }
 function netJoin(code) {
@@ -470,7 +499,11 @@ function netBegin(at, order) {
       p.rig = rig;
     });
     p.body.vx = p.body.vz = 0;
-    // A car of another model wears its driver's paint. One of ours shares our sheet.
+    // The paint atlas is shared per chassis, but even two identical cars
+    // can have different spoilers, wheels and bodywork.
+    p.model?.release();
+    p.model = p.info.parts && jdmModel(render, spec.id, p.info.parts);
+    p.model?.recolor(liveries[spec.id][spec === chassis ? liveryIndex(chassis) : p.info.livery].paint);
     if (spec !== chassis) paintLivery(spec, p.info.livery);
   }
   net.me = { ready: false, state: 'race', time: null };
@@ -499,6 +532,7 @@ function netReport(c) {
       r(c.slide, 100),
       (c.braking ? 1 : 0) | (c.airborne ? 2 : 0) | (c.gear ? 0 : 4) | (grass ? 8 : 0) | (net.ghostly > 0 ? 16 : 0),
       r(c.near.s, 10),
+      ...race.dent.map((v) => r(v, 100)),
     ],
   });
 }
@@ -507,7 +541,7 @@ function netReport(c) {
 function netSnapshot(p, d) {
   if (!p || !p.body || !net.racing || !Array.isArray(d) || d.length < 15) return;
   if (!d.every((v) => Number.isFinite(v) && abs(v) < 1e12)) return;
-  if (p.snap && d[0] <= p.snap.t) return;
+  if (p.snap && d[0] <= (p.snap.hitAt ?? p.snap.t)) return;
   const s = { t: d[0], x: d[1], y: d[2], z: d[3], yaw: d[4], vx: d[5], vz: d[6], vy: d[7], w: d[8], steer: d[9], roll: d[10], pitch: d[11], slide: d[12], f: d[13] | 0, s: d[14] };
   // Compare at the moment the car was last drawn for, or every report would
   // add the time since then to the error and hold the car back.
@@ -516,8 +550,25 @@ function netSnapshot(p, d) {
     ex = b.x - (s.x + s.vx * age),
     ez = b.z - (s.z + s.vz * age);
   p.err = p.snap && hypot(ex, ez) < 6 ? [ex, ez, wrap(b.yaw - (s.yaw + s.w * age))] : [0, 0, 0];
+  // Older clients send only the pose.
+  if (d.length >= 25) s.dent = d.slice(15, 25).map((v) => clamp(v, 0, 1));
   p.snap = s;
   p.heard = performance.now();
+}
+// Predict the other half of the impact until a post-hit report arrives.
+// Otherwise each physics tick hits the same incoming car again. Keep the
+// original timestamp for packet age and pivot the prediction at contact.
+function predictContact(p, hit) {
+  const s = p.snap,
+    age = clamp((p.at - s.t) / 1000, -0.1, 0.3),
+    { dvx, dvz, dw } = hit.peer;
+  s.x -= dvx * age + hit.nx * hit.depth / 2;
+  s.z -= dvz * age + hit.nz * hit.depth / 2;
+  s.yaw -= dw * age;
+  s.vx += dvx;
+  s.vz += dvz;
+  s.w += dw;
+  s.hitAt = max(s.t, p.at);
 }
 // Carry a remote car from its last report to now.
 function netPose(p, now, dt) {
@@ -614,7 +665,10 @@ function netSpecial(c, clock, controls, dt) {
       const hit = carContact(c, rig, p.body, p.info);
       if (!hit) continue;
       touching = true;
-      if (net.ghostly <= 0) applyContact(c, hit, clock, p.stale ? 1 : 0.5);
+      if (net.ghostly <= 0) {
+        applyContact(c, hit, clock, p.stale ? 1 : 0.5);
+        if (!p.stale && hit.peer) predictContact(p, hit);
+      }
     }
     if (net.ghostly > 0) net.ghostly = touching ? max(net.ghostly - dt, 0.2) : net.ghostly - dt;
   }
@@ -656,7 +710,7 @@ function netDraw(view) {
       chassis = p.info.spec;
       rig = p.rig ?? mineRig;
       if (pale) render.ghost(true);
-      models[chassis.id](p.body, pale);
+      (p.model ?? models[chassis.id])(p.body, pale, p.snap?.dent ? p.snap : null);
       if (pale) render.ghost(false);
     }
   } finally {
@@ -818,42 +872,45 @@ function netHUD() {
   const s = net.setup,
     host = netHosting(),
     reg = regionOf(s.region);
-  sheet(24, 104, 372, 300, 'ROOM ' + net.code, host ? 'YOU HOST' : '');
+  sheet(24, 104, 372, 360, 'ROOM ' + net.code, host ? 'YOU HOST' : '');
+  const sayWeather = (id) => (id === 'auto' ? 'ANY' : id === 'day' ? 'DAY' : conditions[id].name);
   const rows = [
     ['MODE', netModes[s.mode]],
     ['RALLY', reg.name + '   /   ' + reg.surface],
     ['STAGE', s.stage ? 'SS' + s.stage + '   ' + road.name : 'FRESH SPECIAL'],
+    ['WEATHER', sayWeather(s.sky ?? 'auto')],
+    ['TIME OF DAY', sayWeather(s.time ?? 'auto')],
     ['CAR', chassis.name],
   ];
   rows.forEach(([name, value], i) => {
     const y = 148 + i * 30,
       on = i === net.row,
-      mine = host || i === 3;
+      mine = host || i === 5;
     if (on) ribbon(32, y, 356, 26, gold);
     type(name, 46, y + 18, 13, on ? ink : mine ? cream : '#7d8aa3', 'left', true);
     type((on ? '◄   ' : '') + value + (on ? '   ►' : ''), 378, y + 18, 13, on ? ink : mine ? gold : '#9fb0c9', 'right', true);
   });
   const go = host ? 'START THE RACE' : net.me.ready ? 'READY.   WAITING FOR THE HOST' : 'PRESS WHEN READY',
-    on = net.row === 4;
-  ribbon(32, 272, 356, 32, on ? gold : ink);
-  type(go, 214, 294, 15, on ? ink : cream, 'center', true);
+    on = net.row === 6;
+  ribbon(32, 332, 356, 32, on ? gold : ink);
+  type(go, 214, 354, 15, on ? ink : cream, 'center', true);
   type(
     s.mode === 'tandem' ? 'SOLID CARS. START IN LINE, LEADER IN FRONT.' : 'GHOSTS, NO CONTACT. ONE START LINE FOR ALL.',
     41,
-    326,
+    386,
     12,
     '#c7daee',
   );
   type(
     road.name + '   ' + (road.length / 1000).toFixed(2) + ' KM   ' + (road.sky?.name ?? ''),
     41,
-    346,
+    406,
     12,
     '#c7daee',
   );
-  type('INVITE   ' + netAddress().replace(/^https?:\/\//, '').replace(/\/$/, ''), 41, 376, 12, gold, 'left', true);
-  type('CODE ' + net.code, 380, 376, 12, gold, 'right', true);
-  sheet(408, 104, 300, 300, 'DRIVERS', net.peers.size + 1 + ' / 4');
+  type('INVITE   ' + netAddress().replace(/^https?:\/\//, '').replace(/\/$/, ''), 41, 436, 12, gold, 'left', true);
+  type('CODE ' + net.code, 380, 436, 12, gold, 'right', true);
+  sheet(408, 104, 300, 360, 'DRIVERS', net.peers.size + 1 + ' / 4');
   const people = [{ id: net.id, info: { ...net.me, name: netName(), spec: chassis }, you: true }, ...net.peers.values()].sort(
     (a, b) => a.id - b.id,
   );
@@ -931,8 +988,8 @@ function netCommand(key) {
   if (screen === 'lobby') {
     const host = netHosting(),
       s = net.setup,
-      allowed = host ? [0, 1, 2, 3, 4] : [3, 4];
-    if (!allowed.includes(net.row)) net.row = 4;
+      allowed = host ? [0, 1, 2, 3, 4, 5, 6] : [5, 6];
+    if (!allowed.includes(net.row)) net.row = 6;
     if (move) net.row = allowed[(allowed.indexOf(net.row) + move + allowed.length) % allowed.length];
     if (key === 'back' || key === 'pause') {
       netLeave();
@@ -948,7 +1005,14 @@ function netCommand(key) {
       s.stage = (s.stage + turn + 5) % 5;
       netRoll();
       netShare();
-    } else if (turn && net.row === 3) {
+    } else if (turn && (net.row === 3 || net.row === 4)) {
+      // Remembered as the host's own choice for the next room and Quick Rally.
+      const [name, list] = net.row === 3 ? ['sky', skyChoices] : ['time', timeChoices];
+      s[name] = list[(list.indexOf(s[name] ?? 'auto') + turn + list.length) % list.length];
+      save.opts[name] = s[name];
+      persist();
+      netShare();
+    } else if (turn && net.row === 5) {
       restart(turn);
       ghost = null;
       netTell();

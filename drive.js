@@ -100,7 +100,30 @@ const maxLock = 0.52;
 // `input.down` each ask for one change.
 // `speedLock` shortens the steering lock as the car goes faster, so the whole
 // travel of the stick stays inside the angles at which the front tyres work.
-const setup = { sensitivity: 1, deadzone: 0.09, tyre: 'auto', assist: true, manual: false, speedLock: true };
+// `tc` is the traction control: 0 for none, or an index into `tcSlip`. `abs`
+// fits the anti-lock brakes.
+const setup = { sensitivity: 1, deadzone: 0.09, tyre: 'auto', assist: true, manual: false, speedLock: true, tc: 0, abs: false };
+// Traction control and anti-lock brakes work as the hardware does: a speed
+// sensor at each wheel is compared with the road passing under it, and the
+// only things they can do are cut engine torque and let brake pressure out
+// of one caliper. Neither adds grip or touches a tyre force.
+// Slip is counted in multiples of the slip at which that tyre's contact
+// patch lets go on the ground it is on. Traction control starts to cut at
+// `tcSlip` times that, by setting: SPORT leaves enough wheelspin to steer the
+// car on the throttle. The cut is complete half as far again.
+const tcNames = ['OFF', 'SPORT', 'FULL'],
+  tcSlip = [0, 2.6, 1.1],
+  // Wheelspin in m/s that is always allowed, to get the car off the line.
+  tcFree = 0.35,
+  // Least share of its torque the engine is left with.
+  tcFloor = 0.04,
+  // The anti-lock valve starts to release a brake at `absSlip` times the slip
+  // at which the tyre lets go and has released it fully at `absOpen` times.
+  absSlip = 1,
+  absOpen = 1.5,
+  // Below this road speed in m/s the anti-lock brakes switch off, so the car
+  // can come to rest.
+  absSlow = 2;
 // With `speedLock`, full stick puts the front tyres at this multiple of the
 // slip angle at which they let go. Below `lockSlow` m/s the lock is the full
 // one, and the limit comes in over the next `lockBlend` m/s.
@@ -243,6 +266,7 @@ const cars = [
     // torque to the rear. Low yaw inertia and a rearward mass make it turn
     // at once and hard to catch. It has far more power than it can put down.
     id: 't16',
+    midEngine: true,
     name: 'PEUGEOT 205 T16',
     blurb: 'WILD, LIGHTWEIGHT, EXPLOSIVE',
     stars: 5,
@@ -414,15 +438,23 @@ const gravity = 9.81;
 // What the ground does under a contact patch. `shear` is how stiffly the
 // surface itself resists being dragged along (N/m, a loose top layer gives
 // before the rubber does), `slide` the share of peak friction left once the
-// patch is sliding, `drag` the rolling resistance the surface adds.
+// patch is sliding, `drag` the rolling resistance the surface adds, `rough`
+// the height in metres of its bumps and hollows either side of the mean.
 const surfaces = {
-  GRAVEL: { shear: 3.0e5, slide: 0.94, drag: 0.017 },
-  DIRT: { shear: 3.0e5, slide: 0.93, drag: 0.017 },
-  MUD: { shear: 1.8e5, slide: 0.9, drag: 0.03 },
-  SNOW: { shear: 2.2e5, slide: 0.88, drag: 0.022 },
-  TARMAC: { shear: Infinity, slide: 0.8, drag: 0 },
-  VERGE: { shear: 1.5e5, slide: 0.92, drag: 0.13 },
+  GRAVEL: { shear: 3.0e5, slide: 0.94, drag: 0.017, rough: 0.009 },
+  DIRT: { shear: 3.0e5, slide: 0.93, drag: 0.017, rough: 0.011 },
+  MUD: { shear: 1.8e5, slide: 0.9, drag: 0.03, rough: 0.013 },
+  SNOW: { shear: 2.2e5, slide: 0.88, drag: 0.022, rough: 0.006 },
+  TARMAC: { shear: Infinity, slide: 0.8, drag: 0, rough: 0.002 },
+  VERGE: { shear: 1.5e5, slide: 0.92, drag: 0.13, rough: 0.025 },
 };
+// Shape of the ground under a wheel, from -1 to 1: swells 2 to 7 m long that
+// differ from one wheel track to the other. The surface gives their height.
+const relief = (x, z) =>
+  0.4 * sin(0.9 * x + 0.35 * z) +
+  0.3 * sin(1.7 * z - 0.5 * x + 1) +
+  0.2 * sin(2.1 * x + 1.2 * z + 2) +
+  0.1 * sin(1.3 * x - 2.6 * z + 4);
 // Tyres. `mu` is the friction on each surface relative to the tyre made for
 // it, `verge` the same on grass, `wet` how much of the weather's loss of
 // friction this tread suffers. `kx` and `ky` are the stiffness of carcass and
@@ -537,6 +569,16 @@ function spawn(x = 0, z = 0, yaw = 0) {
         // Inflation relative to the tyre's nominal pressure.
         pressure: axle > 0 ? rig.pressFront : rig.pressRear,
         angle: toe,
+        // Crash damage to this corner, each from 0 to 1: how far the upright
+        // and arms are bent, the damping its damper has lost and the braking
+        // its brake has lost.
+        damage: 0,
+        damper: 0,
+        brakeLoss: 0,
+        // Air left in the tyre as a share of what it was inflated to, and the
+        // share a puncture lets out each second.
+        air: 1,
+        leak: 0,
         spin: 0,
         // Angular velocity in rad/s. Unset until the first tick, when the
         // wheel is found rolling at the speed of the road under it.
@@ -546,8 +588,21 @@ function spawn(x = 0, z = 0, yaw = 0) {
         dy: 0,
         sliding: 0,
         locked: false,
+        // Share of the pedal's brake pressure the anti-lock valve lets through.
+        abs: 1,
         grass: 0,
-        normal: 0,
+        // Load on the contact patch in N. At rest, this corner's share of
+        // the weight.
+        normal: (rig.mass * gravity * (axle > 0 ? rig.frontShare : 1 - rig.frontShare)) / 2,
+        // Height of the ground under the wheel above the mean road, in
+        // metres, and how fast it is changing.
+        bump: null,
+        bumpRate: 0,
+        // Suspension travel from the height at rest, in metres: negative
+        // when the spring is compressed.
+        ride: 0,
+        // How far the wheel hangs clear of the ground at full droop.
+        hang: 0,
         capacity: 0,
         lateral: 0,
         longitudinal: 0,
@@ -558,6 +613,19 @@ function spawn(x = 0, z = 0, yaw = 0) {
     z,
     yaw,
     cgOffset,
+    // Crash damage to the mechanical parts, each from 0 (sound) to 1.
+    parts: freshParts(),
+    // Forward gears the box can no longer select.
+    lostGears: [],
+    // Which lamps still work, left then right.
+    lights: { front: [true, true], rear: [true, true] },
+    // Share of the engine's cycles in which a cylinder fails to fire.
+    misfire: 0,
+    // Coolant left as a share of a full system, and its temperature in °C.
+    coolant: 1,
+    temp: 88,
+    // Crank angle in rad, which times a damaged engine's misfires.
+    crank: 0,
     course: yaw,
     airborne: false,
     y: 0,
@@ -570,12 +638,26 @@ function spawn(x = 0, z = 0, yaw = 0) {
     turn: 0,
     steer: 0,
     centre: 0,
+    // Share of the engine's torque that traction control leaves it, and
+    // whether each aid is at work, for the lamps on the dash.
+    tc: 1,
+    tcLamp: false,
+    absLamp: false,
     lock: rig.lock,
     slide: 0,
     ax: 0,
     az: 0,
+    // The body on its springs, measured from where it sits at rest on the
+    // plane of the road under the car: height in metres, roll and pitch in
+    // radians, and their rates.
+    heave: 0,
+    heaveRate: 0,
     roll: 0,
+    rollRate: 0,
     pitch: 0,
+    pitchRate: 0,
+    // The plane of the road as the suspension last saw it.
+    plane: null,
     rpm: 1050,
     // Turbine speed as a share of the speed at which the wastegate opens,
     // and the boost it makes as a share of full boost.
@@ -681,7 +763,19 @@ const tunePlus = (n, unit) => (n ? (n > 0 ? '+' : '') + n + unit : 'STOCK'),
   drivesBoth = (car) => (car.drive ?? 'AWD') === 'AWD';
 // `lo` and `hi` bound the steps, `text` names a step given the built car,
 // `when` says whether the car has the part at all.
+const styling = [
+  ['aero', 'BODY KIT', ['STOCK', 'STREET', 'CIRCUIT'], 'DEEP SIDE SKIRTS AND A FRONT LIP. CIRCUIT ADDS A SPLITTER AND REAR DIFFUSER'],
+  ['arches', 'OVERFENDERS', ['STOCK', 'PAINTED', 'SATIN BLACK'], 'FLARED ARCHES FOLLOW EACH WHEEL OPENING. SET WHEEL SPACING IN GEOMETRY'],
+  ['hood', 'BONNET', ['STOCK', 'CARBON'], 'EXPOSED CARBON BETWEEN THE FRONT WINGS'],
+  ['wing', 'REAR SPOILER', ['STOCK', 'DELETE', 'DUCKTAIL', 'GT WING'], 'REMOVE THE FACTORY SPOILER OR FIT A NEW ONE TO THE REAR DECK'],
+  ['rims', 'WHEELS', ['STOCK', 'BRONZE 6', 'WHITE 5', 'SILVER MESH'], 'DEEP RIMS WITH SIX SPOKES, FIVE SPOKES OR A SPLIT SPOKE PATTERN'],
+];
 const tuneItems = [
+  ...styling.map(([key, name, choices, note]) => ({
+    page: 'STYLING', key, name, note, lo: 0, hi: choices.length - 1,
+    text: (v) => choices[v],
+    when: (car) => classOf(car) === 'JDM',
+  })),
   {
     page: 'ENGINE',
     key: 'engine',
@@ -981,6 +1075,30 @@ function build(car, tune) {
   r.trackFront = car.track + 0.02 * v.trackFront;
   r.trackRear = car.track + 0.02 * v.trackRear;
   r.track = (r.trackFront + r.trackRear) / 2;
+  // Suspension. Each corner's spring is sized for the weight it carries, so
+  // both ends of the car ride at the same frequency, and each damper for its
+  // spring: softer as the wheel rises than as it comes back. Rates are at
+  // the wheel, in N/m and N·s/m.
+  const pulse = TAU * (car.springs ?? rideHz[classOf(car)]) * Math.sqrt(r.stiff);
+  r.spring = [r.frontShare, 1 - r.frontShare].map((share) => ((r.mass * share) / 2) * pulse * pulse);
+  r.bump = r.spring.map((k) => (2 * bumpDamping * k) / pulse);
+  r.rebound = r.spring.map((k) => (2 * reboundDamping * k) / pulse);
+  // Anti-roll bars. Each resists a difference in travel across its axle. As
+  // delivered, the bars share the roll between the axles as the springs do,
+  // so each axle resists its share of the weight. The tune moves roll
+  // stiffness from one bar to the other.
+  const roll = r.spring.map((k, i) => (k * (1 + 2 * barRate) * (i ? r.trackRear : r.trackFront) ** 2) / 2),
+    rollFront = clamp(roll[0] / (roll[0] + roll[1]) + r.rollBias, 0.05, 0.95);
+  r.bar = [rollFront, 1 - rollFront].map((share, i) =>
+    max(0, ((share * (roll[0] + roll[1]) * 2) / (i ? r.trackRear : r.trackFront) ** 2 - r.spring[i]) / 2),
+  );
+  // Travel in metres from rest to the bump stop and to full droop. A lowered
+  // car gives up the travel it was lowered by.
+  r.bumpTravel = (car.travel ?? wheelTravel[classOf(car)]) + 0.01 * v.ride;
+  r.droop = car.travel ?? wheelTravel[classOf(car)];
+  // The body's inertia in roll and pitch, from its inertia in yaw.
+  r.rollInertia = 0.26 * r.inertia;
+  r.pitchInertia = 0.9 * r.inertia;
   r.lock = maxLock + 3 * degree * v.lock;
   // How far the front wheels follow their own arcs about the turn centre:
   // 0 steers them in parallel, 1 lets each roll without scrubbing.
@@ -998,6 +1116,134 @@ function build(car, tune) {
   return r;
 }
 // Crankshaft power at the peak, in metric horsepower.
+// Suspension data. `rideHz` is the frequency at which the body rides on its
+// springs and `wheelTravel` the travel either side of rest, for a gravel
+// rally car and for a road car. The dampers are given as a share of critical
+// damping. `barRate` is each anti-roll bar's rate as a share of its axle's
+// spring rate. Past its travel a wheel meets a bump stop `stopRate` times
+// stiffer than the spring.
+const rideHz = { RALLY: 1.6, JDM: 1.85 },
+  wheelTravel = { RALLY: 0.13, JDM: 0.08 },
+  bumpDamping = 0.32,
+  reboundDamping = 0.62,
+  barRate = 0.35,
+  stopRate = 6;
+// Heave, roll and pitch of the body on its four springs, over one substep.
+// `forceX` and `forceZ` are what the tyres push on the car with at the
+// ground, across and along the body: they act below the centre of mass, so
+// they lean the body, the springs on the loaded side shorten and that is
+// what puts the weight on those tyres. Returns nothing: each wheel's `load`
+// is the force its spring, damper, bar and bump stop press it down with.
+function suspend(c, forceX, forceZ, h) {
+  const [fl, fr, rl, rr] = c.wheels;
+  for (const w of c.wheels) {
+    w.bump += w.bumpRate * h;
+    w.ride = c.heave + c.pitch * w.z + c.roll * w.x - w.bump;
+  }
+  let lift = 0,
+    rollMoment = forceX * (rig.height + c.heave),
+    pitchMoment = forceZ * (rig.height + c.heave);
+  for (const [w, other] of [
+    [fl, fr],
+    [fr, fl],
+    [rl, rr],
+    [rr, rl],
+  ]) {
+    const i = w.front ? 0 : 1,
+      rate = c.heaveRate + c.pitchRate * w.z + c.rollRate * w.x - w.bumpRate;
+    let load = 0;
+    // A wheel at full droop hangs from the body and carries nothing.
+    if (w.ride < rig.droop) {
+      load =
+        (rig.mass * gravity * (i ? 1 - rig.frontShare : rig.frontShare)) / 2 -
+        rig.spring[i] * w.ride -
+        // A blown damper has lost its oil: the spring is left to bounce.
+        (rate < 0 ? rig.bump[i] : rig.rebound[i]) * (1 - 0.85 * w.damper) * rate -
+        rig.bar[i] * (w.ride - min(other.ride, rig.droop));
+      if (w.ride < -rig.bumpTravel) load += stopRate * rig.spring[i] * (-rig.bumpTravel - w.ride);
+    }
+    w.load = max(0, load);
+    lift += w.load;
+    rollMoment += w.load * w.x;
+    pitchMoment += w.load * w.z;
+  }
+  c.heaveRate += (lift / rig.mass - gravity) * h;
+  c.rollRate += (rollMoment / rig.rollInertia) * h;
+  c.pitchRate += (pitchMoment / rig.pitchInertia) * h;
+  c.heave += c.heaveRate * h;
+  c.roll += c.rollRate * h;
+  c.pitch += c.pitchRate * h;
+  // The floor of the car meets the road a little past the bump stops.
+  const floor = -rig.bumpTravel - 0.03;
+  if (c.heave < floor) {
+    c.heave = floor;
+    c.heaveRate = max(0, c.heaveRate);
+  }
+}
+// Crash damage. A blow reaches the parts behind the panel it lands on
+// (`dentBody` in stage.js decides which) and each part then fails the way
+// the real one does: the simulation carries on with what is left of it.
+//   radiator  loses coolant; with too little the engine overheats, which
+//             costs power and then damages the engine itself
+//   turbo     intercooler, pipes and the turbocharger: boost leaks away and
+//             the turbine is slower to spin up
+//   engine    loses compression and misfires
+//   gearbox   loses gears and changes slowly
+//   exhaust   crushed: back pressure costs power at high revs and spool
+// Each wheel has its own: bent suspension, a punctured tyre, a blown damper
+// and a damaged brake.
+const freshParts = () => ({ radiator: 0, turbo: 0, engine: 0, gearbox: 0, exhaust: 0 });
+// Move the condition of one car onto another: a recovery does not repair it.
+function carryDamage(from, to) {
+  to.parts = { ...from.parts };
+  to.lostGears = from.lostGears.slice();
+  to.lights = { front: from.lights.front.slice(), rear: from.lights.rear.slice() };
+  to.coolant = from.coolant;
+  to.temp = from.temp;
+  to.wheels.forEach((w, i) => {
+    const old = from.wheels[i];
+    for (const key of ['damage', 'damper', 'brakeLoss', 'air', 'leak']) w[key] = old[key];
+  });
+}
+// The nearest gear above (`dir` 1) or below (-1) `gear` that the box still
+// has, or 0 if there is none.
+function gearFrom(c, gear, dir) {
+  for (let g = gear + dir; g >= 1 && g < rig.gears.length; g += dir) if (!c.lostGears.includes(g)) return g;
+  return 0;
+}
+// A blow to the gearbox breaks the gear that was carrying the load, or the
+// one next to it. The box always keeps two forward gears.
+function breakGear(c) {
+  const left = rig.gears.length - 1 - c.lostGears.length;
+  if (left <= 2) return 0;
+  const gear = c.gear && !c.lostGears.includes(c.gear) ? c.gear : gearFrom(c, c.gear, 1) || gearFrom(c, c.gear, -1);
+  if (gear) c.lostGears.push(gear);
+  return gear;
+}
+const ambient = 20,
+  // °C per second the engine heats its coolant by at full power, and the
+  // share of the coolant's excess over the air that a whole radiator sheds
+  // each second at speed. They balance a little under 100 °C.
+  heating = 2.6,
+  shedding = 0.033,
+  // Above `tempHot` the engine pulls timing and loses power; above `tempCooking` it
+  // is being damaged.
+  tempHot = 108,
+  tempCooking = 118;
+// Cooling, over one tick. `load` is the power the engine is making as a
+// share of its peak.
+function cool(c, load, dt) {
+  const p = c.parts;
+  // A holed radiator empties in half a minute, a weeping one over a stage.
+  c.coolant = max(0, c.coolant - (p.radiator / 30) * dt);
+  // The thermostat opens from 80 °C. Air through the core comes from the
+  // car's speed, with the fan at a standstill. The system has some coolant
+  // in reserve; with none, only the air over the block itself sheds heat.
+  const flow = 0.4 + 0.6 * clamp(abs(c.speed) / 25, 0, 1),
+    carry = max(0.15, min(1, 1.25 * c.coolant) * clamp((c.temp - 80) / 10, 0, 1)) * flow;
+  c.temp = min(140, c.temp + (heating * (0.06 + 0.94 * load) - shedding * carry * (c.temp - ambient)) * dt);
+  if (c.temp > tempCooking) p.engine = min(1, p.engine + ((c.temp - tempCooking) / 2000) * dt);
+}
 const horsepower = (r) => (r.power * r.mass) / 735.5;
 const gearRatio = (gear) => ((gear ? 1 : -1) * redline * rads * rig.radius * 3.6) / rig.gears[gear];
 // Crankshaft torque in N·m. `power` is the peak output in W per kg of car,
@@ -1038,8 +1284,12 @@ function spool(c, rpm, throttle, loaded, dt) {
     rev = rpm / redline;
   // Exhaust energy reaching the turbine, relative to what holds full boost.
   // The wastegate bleeds off anything beyond that.
+  // A damaged turbocharger drags on its bearings and a crushed exhaust holds
+  // the gas back: both are slower to spin the turbine up.
+  const hurt = c.parts.turbo,
+    drag = (1 + 1.5 * hurt) * (1 + 0.8 * c.parts.exhaust);
   let target = min(1, (rev * throttle * (0.5 + 0.5 * c.boost) * (loaded ? 1 : 0.35)) / t.threshold),
-    tau = target > c.turbo ? t.lag / (0.35 + rev) : coastDown;
+    tau = target > c.turbo ? (t.lag * drag) / (0.35 + rev) : coastDown;
   // Anti-lag: off the throttle, and on the start line with the clutch open,
   // the ignition is retarded and air is fed past the throttle so the charge
   // burns in the exhaust manifold and keeps the turbine spinning.
@@ -1052,9 +1302,17 @@ function spool(c, rpm, throttle, loaded, dt) {
       if (held > c.turbo) tau = 0.3;
     }
   }
+  // Past a leak the turbocharger itself is failing: the bearings go, the
+  // wheels touch the housing and the turbine stops, anti-lag or not.
+  const seized = clamp((hurt - 0.6) / 0.2, 0, 1);
+  if (seized) {
+    target *= 1 - seized;
+    if (target < c.turbo) tau = coastDown * (1 - 0.8 * seized);
+  }
   c.turbo += (target - c.turbo) * (1 - exp(-dt / tau));
   // Compressor pressure rises with the square of its speed.
-  c.boost = c.turbo * c.turbo;
+  // A split pipe or holed intercooler lets most of it out before the engine.
+  c.boost = c.turbo * c.turbo * (1 - 0.85 * hurt);
   if (throttle > 0.5) c.open = true;
   else if (throttle < 0.2 && c.open) {
     c.open = false;
@@ -1063,26 +1321,37 @@ function spool(c, rpm, throttle, loaded, dt) {
 }
 
 function drive(c, input, dt) {
-  const { mass, inertia, track, wheelbase, height, frontShare, radius } = rig;
+  const { mass, inertia, wheelbase, radius } = rig;
   const { gas, brake, hand } = input;
   const speed = abs(c.speed),
     gearMax = rig.gears,
     maxLock = rig.lock;
-  c.steer = smooth(c.steer, input.steer, input.steer * c.steer < 0 ? 14 : 10, dt);
+  // A calibrated rim sets the rack directly, including when countersteering.
+  c.steer = input.wheel ? input.steer : smooth(c.steer, input.steer, input.steer * c.steer < 0 ? 14 : 10, dt);
   let vx = c.speed * sin(c.course),
     vz = c.speed * cos(c.course);
   // Which wheels the gearbox turns. An open differential splits torque in
   // fixed shares and lets its outputs turn at different speeds.
   const frontDrive = layout === 'FWD' ? 1 : layout === 'RWD' ? 0 : rig.frontTorque;
-  // Last tick's filtered acceleration transfers weight without changing its sum.
-  const front = clamp(frontShare - (c.az * height) / (gravity * wheelbase), 0.12, 0.88);
-  const left = clamp(0.5 + (c.ax * height) / (gravity * track), 0.06, 0.94);
-  // Each axle resists a share of the roll, set by its springs and anti-roll
-  // bar, and carries that share of the weight moved across the car over its
-  // own track width. Left alone, the share is the axle's share of the weight.
-  const rollFront = clamp(front + rig.rollBias, 0.05, 0.95),
-    leftFront = clamp(0.5 + (((left - 0.5) * rollFront) / front) * (track / rig.trackFront), 0.02, 0.98),
-    leftRear = clamp(0.5 + (((left - 0.5) * (1 - rollFront)) / (1 - front)) * (track / rig.trackRear), 0.02, 0.98);
+  // The body carries on as it was going while the road under the wheels
+  // rises, falls and tilts: over a crest the ground drops away from it and
+  // the springs lengthen, in a dip or on landing it comes up and they
+  // shorten. Roll, pitch and height are measured from the road, so a change
+  // in the road is the opposite change in them.
+  const plane = c.plane;
+  if (plane && !c.airborne) {
+    c.pitch -= c.groundPitch - plane.pitch;
+    c.roll -= c.groundRoll - plane.roll;
+    c.heaveRate -= c.vy - plane.vy;
+  }
+  c.plane = { pitch: c.groundPitch, roll: c.groundRoll, vy: c.vy };
+  if (c.airborne) {
+    // Off the ground the wheels drop to the end of their travel.
+    c.heave = smooth(c.heave, rig.droop, 14, dt);
+    c.roll = smooth(c.roll, 0, 14, dt);
+    c.pitch = smooth(c.pitch, 0, 14, dt);
+    c.heaveRate = c.rollRate = c.pitchRate = 0;
+  }
   const a0 = cos(c.yaw),
     b0 = sin(c.yaw),
     u0 = vx * a0 - vz * b0,
@@ -1101,7 +1370,7 @@ function drive(c, input, dt) {
     setup.assist && letGo && c.gear
       ? clamp(ahead, -maxLock, maxLock) * clamp((abs(rearDrift) / letGo - 1) / (assistFull - 1), 0, 1) * clamp((v0 - 3) / 4, 0, 1)
       : 0;
-  c.centre = smooth(c.centre, centre, 12, dt);
+  c.centre = input.wheel ? 0 : smooth(c.centre, centre, 12, dt);
   // Full stick is full lock, from wherever the centre is. Too much angle
   // scrubs the front tyres, as it would in the real car, and a stick has
   // none of the weight a steering wheel gains to warn of it. So at speed the
@@ -1110,7 +1379,7 @@ function drive(c, input, dt) {
   // room for the corner itself and for opposite lock in a slide. Only the
   // wheel angle changes, never a force.
   let lock = maxLock;
-  if (setup.speedLock && v0 > lockSlow) {
+  if (!input.wheel && setup.speedLock && v0 > lockSlow) {
     let frontGo = 0;
     for (const w of c.wheels) if (w.front && w.normal) frontGo += w.capacity / (w.ky * w.relax) / 2;
     const frontDrift = atan2(u0 + c.turn * (wheelbase / 2 - c.cgOffset), v0);
@@ -1123,7 +1392,7 @@ function drive(c, input, dt) {
         clamp((v0 - lockSlow) / lockBlend, 0, 1),
       );
   }
-  c.lock = smooth(c.lock ?? maxLock, lock, 10, dt);
+  c.lock = input.wheel ? maxLock : smooth(c.lock ?? maxLock, lock, 10, dt);
   const steerAngle = mix(c.centre, Math.sign(c.steer) * c.lock, abs(c.steer));
   const kind = surfaces[surfaceOf(road)],
     friction = roadFriction(tyre, road),
@@ -1133,16 +1402,27 @@ function drive(c, input, dt) {
     // Only the part of this tyre beyond the gravel shoulder touches grass.
     const ground = road.nearest(c.x + a0 * w.x + b0 * w.z, c.z + a0 * w.z - b0 * w.x);
     w.grass = clamp(0.5 + (ground.d - (ground.width ?? road.width) - road.shoulder) / tyre.width, 0, 1);
-    const across = w.front ? leftFront : leftRear;
-    w.normal = c.airborne ? 0 : mass * gravity * (w.front ? front : 1 - front) * (w.side < 0 ? across : 1 - across);
+    // The ground under this wheel, which it reaches by the end of the tick.
+    // A punctured tyre goes down, and the corner sinks onto it.
+    w.air = max(0, w.air - w.leak * dt);
+    const height =
+      relief(c.x + a0 * w.x + b0 * w.z, c.z + a0 * w.z - b0 * w.x) * mix(kind.rough, surfaces.VERGE.rough, w.grass) - 0.06 * (1 - w.air);
+    w.bump ??= height;
+    w.bumpRate = (height - w.bump) / dt;
+    // The load is what the suspension pressed the wheel down with last tick.
+    if (c.airborne) w.normal = 0;
+    w.load = w.pressed = 0;
     // Loaded rubber gains grip at a diminishing rate.
     const loadFactor = clamp(1 + tyre.load * (1 - w.normal / quarter), 1 - tyre.load, 1.1);
     // The most the contact patch can transmit before it lets go. Loose
     // verges stay worse than the road.
     // A harder tyre stands on a shorter patch: it grips less, its carcass is
     // stiffer, it renews its patch sooner and it rolls more freely.
-    const hard = w.pressure ?? 1,
-      patch = hard > 1 ? 1 - 0.35 * (hard - 1) : 1 + 0.1 * (1 - hard);
+    // A tyre that has lost its air is that much softer again, and below half
+    // its pressure the carcass folds and the car comes down onto the rim.
+    const hard = (w.pressure ?? 1) * (0.3 + 0.7 * w.air),
+      flat = clamp(1 - w.air / 0.5, 0, 1),
+      patch = (hard > 1 ? 1 - 0.35 * (hard - 1) : 1 + 0.1 * (1 - hard)) * (1 - 0.55 * flat);
     w.capacity = w.normal * loadFactor * patch * mix(friction, 0.4 * (road.grip ?? 1) * tyre.verge, w.grass);
     w.slideRatio = mix(kind.slide, surfaces.VERGE.slide, w.grass);
     // Tyre and ground deform in series.
@@ -1151,8 +1431,14 @@ function drive(c, input, dt) {
     w.ky = 1 / (1 / (tyre.ky * hard) + 1 / shear);
     // A heavier load lengthens the patch, so it takes longer to renew.
     w.relax = (tyre.relax / hard) * Math.sqrt(max(0.15, w.normal / 3000));
+    // Slip, as a share of its speed, at which this tyre's patch lets go.
+    w.peak = w.capacity / (w.kx * w.relax);
     w.resistance = w.normal * radius * (tyre.rolling / hard + mix(kind.drag, surfaces.VERGE.drag, w.grass));
-    w.angle = w.toe ?? 0;
+    // A bent upright adds toe-out and drag. The rear wheels steer the
+    // chassis too, so a damaged rear corner needs less toe change.
+    w.capacity *= 1 - 0.38 * w.damage;
+    w.resistance += w.normal * radius * 0.045 * w.damage;
+    w.angle = (w.toe ?? 0) + w.side * (w.front ? 0.044 : 0.023) * w.damage;
     if (w.front)
       w.angle +=
         rig.ackermann && abs(steerAngle) > 1e-4
@@ -1167,43 +1453,69 @@ function drive(c, input, dt) {
     shaftSpeed += w.share * w.omega;
   }
   // Gearbox. A spin must never select reverse. Only change direction at rest.
-  c.reverseTime = brake > 0.08 && !gas && !hand && speed < 0.05 ? c.reverseTime + dt : 0;
+  const gated = Number.isInteger(input.gate);
+  c.reverseTime = !gated && brake > 0.08 && !gas && !hand && speed < 0.05 ? c.reverseTime + dt : 0;
   if (c.reverseTime > 0.32) c.gear = 0;
-  else if (!c.gear && speed < 0.05 && (gas || !brake)) c.gear = 1;
+  else if (!gated && !c.gear && speed < 0.05 && (gas || !brake)) c.gear = gearFrom(c, 0, 1);
   c.shift = max(0, c.shift - dt);
   // The box follows the engine, but holds its gear on the limiter while the
   // driven wheels are spinning far ahead of the road. It only changes down
   // once the car itself has slowed, or locked wheels would select first
   // at speed.
-  const shaftKmh = abs(shaftSpeed) * radius * 3.6;
-  if (setup.manual) {
+  const shaftKmh = abs(shaftSpeed) * radius * 3.6,
+    fastest = max(shaftKmh, speed * 3.6),
+    // The gears either side of this one that the box still has.
+    upper = c.gear ? gearFrom(c, c.gear, 1) : 0,
+    lower = c.gear ? gearFrom(c, c.gear, -1) : 0,
+    // A damaged box baulks at every change.
+    baulk = 1 + 1.5 * c.parts.gearbox;
+  // Between gates (or in an unavailable gear) the clutch is open. Keep the
+  // last gear for the sign of velocity until it is safe to change direction.
+  const wasNeutral = c.neutral;
+  c.neutral = false;
+  if (gated) {
+    const g = input.gate;
+    if (g < 0 || g >= gearMax.length || c.lostGears.includes(g) ||
+        (!!g !== !!c.gear && speed >= 0.05) || (g !== c.gear && fastest >= gearMax[g] * 1.04)) {
+      c.neutral = true;
+    } else if (g !== c.gear || wasNeutral) {
+      c.gear = g;
+      c.shift = 0.08 * baulk;
+    }
+  } else if (c.gear && c.lostGears.includes(c.gear)) {
+    // The gear it was in has just broken: it drops into the next one down,
+    // or up if that would send the engine past the limiter.
+    c.gear = lower && fastest < gearMax[lower] * 1.04 ? lower : upper || lower;
+    c.shift = 0.13 * baulk;
+  } else if (setup.manual) {
     // Sequential box: one gear per request. A change down that would send
     // the engine well past the limiter is refused, as the box's lockout would.
-    if (input.up && c.gear && c.gear < gearMax.length - 1) {
-      c.gear++;
-      c.shift = 0.13;
-    } else if (input.down && c.gear > 1 && max(abs(shaftSpeed) * radius * 3.6, speed * 3.6) < gearMax[c.gear - 1] * 1.04) {
-      c.gear--;
-      c.shift = 0.08;
+    if (input.up && upper) {
+      c.gear = upper;
+      c.shift = 0.13 * baulk;
+    } else if (input.down && lower && fastest < gearMax[lower] * 1.04) {
+      c.gear = lower;
+      c.shift = 0.08 * baulk;
     }
   } else if (c.gear && !c.shift) {
-    if (c.gear < gearMax.length - 1 && shaftKmh > gearMax[c.gear] * 0.96 && speed * 3.6 > gearMax[c.gear] * 0.55) {
-      c.gear++;
-      c.shift = 0.13;
-    } else if (c.gear > 1 && max(shaftKmh, speed * 3.6) < gearMax[c.gear - 1] * 0.76) {
-      c.gear--;
-      c.shift = 0.08;
+    if (upper && shaftKmh > gearMax[c.gear] * 0.96 && speed * 3.6 > gearMax[c.gear] * 0.55) {
+      c.gear = upper;
+      c.shift = 0.13 * baulk;
+    } else if (lower && fastest < gearMax[lower] * 0.76) {
+      c.gear = lower;
+      c.shift = 0.08 * baulk;
     }
   }
-  const power = c.gear ? gas : brake,
-    stop = c.gear ? brake : gas;
-  c.braking = stop > 0.05 || hand;
+  const power = gated || c.gear ? gas : brake,
+    stop = gated || c.gear ? brake : gas;
+  c.braking = stop > 0.05 || !!hand;
   const ratio = gearRatio(c.gear),
     // The ignition is cut while the dogs engage.
     throttle = power * (c.shift > 0.04 ? 0.24 : 1),
     // The driver dips the clutch for a handbrake start, and whenever the
     // handbrake would otherwise stall an engine that drives the rear axle.
-    declutched = hand && (speed < 1 || frontDrive === 0),
+    clutch = c.neutral || (hand && (speed < 1 || frontDrive === 0)) ? 1 : input.clutch || 0,
+    declutched = clutch === 1,
     // Below this engine speed the clutch slips to keep the engine alive.
     launch = (idle + power * 2800) * rads;
   const brakeTorque = stop * mass * 10.2 * radius * 0.5 * rig.brakeForce,
@@ -1213,7 +1525,19 @@ function drive(c, input, dt) {
     sumZ = 0,
     slip = 0,
     engineSpeed = idle * rads,
-    driving = false;
+    driving = false,
+    work = 0;
+  // What the engine has left. Lost compression costs torque everywhere, a
+  // crushed exhaust chokes it at high revs, and an engine that is too hot
+  // pulls its timing back.
+  const worn = c.parts.engine,
+    health =
+      (1 - 0.4 * worn) *
+      (1 - 0.15 * c.parts.exhaust * clamp(c.rpm / redline, 0, 1)) *
+      (1 - 0.3 * clamp((c.temp - tempHot) / 20, 0, 1)),
+    // Share of the engine's cycles in which a cylinder fails to fire.
+    missing = 0.5 * clamp((worn - 0.2) / 0.8, 0, 1);
+  c.misfire = missing;
   for (let n = 0; n < substeps; n++) {
     const a = cos(c.yaw),
       b = sin(c.yaw);
@@ -1236,7 +1560,28 @@ function drive(c, input, dt) {
       torque = engineTorque(shaft / rads, throttle, c.boost, c.antilag);
       reflected = engineInertia * ratio * ratio;
     }
+    // Blend the normal launch clutch into free revs as the pedal goes down.
+    if (clutch && !declutched) {
+      torque *= 1 - clutch;
+      reflected *= 1 - clutch;
+      engineSpeed = mix(engineSpeed, (idle + power * 5600) * rads, clutch);
+    }
+    // Damage takes from the torque the engine makes, never from engine
+    // braking or the clutch's reflected inertia. The fuel is burnt all the
+    // same, so the heat is that of the whole engine.
+    c.crank += engineSpeed * h;
+    if (torque > 0) {
+      // Traction control cuts the ignition: less torque and less fuel burnt.
+      torque *= c.tc;
+      work += torque * engineSpeed;
+      torque *= health;
+      // One four-stroke cycle is two turns of the crank.
+      if (missing && (abs(sin(floor(c.crank / (2 * TAU)) * 12.9898) * 43758.5453) % 1) < missing) torque *= 0.35;
+    }
     driving = torque > 0;
+    // The worst wheelspin among the driven wheels, in multiples of the slip
+    // at which each lets go.
+    let wheelspin = 0;
     let forceX = 0,
       forceZ = 0,
       moment = 0;
@@ -1250,6 +1595,9 @@ function drive(c, input, dt) {
         across = ux * cs - vw * sn,
         roll = w.omega * radius;
       w.travel = hypot(along, across);
+      w.along = along;
+      if (w.share && w.normal && w.peak)
+        wheelspin = max(wheelspin, ((ratio < 0 ? along - roll : roll - along) - tcFree) / max(abs(along), abs(roll), 1) / w.peak);
       if (!w.normal) {
         w.dx = w.dy = w.sliding = w.longitudinal = w.lateral = 0;
       } else {
@@ -1297,6 +1645,10 @@ function drive(c, input, dt) {
       // The road pushes back on the wheel as hard as the tyre pushes the car.
       w.torque = w.share * ratio * torque - w.longitudinal * radius;
     }
+    // Traction control: quick to cut, slower to give the torque back.
+    const allowed = tcSlip[setup.tc] ?? 0,
+      leave = allowed && power ? clamp(1 - (wheelspin - allowed) / (0.5 * allowed), tcFloor, 1) : 1;
+    c.tc = smooth(c.tc, leave, leave < c.tc ? 70 : 14, h);
     // Limited-slip couplings resist a speed difference across each driven
     // axle and between the axles. Pulling the handbrake frees the centre.
     const [fl, fr, rl, rr] = c.wheels,
@@ -1333,7 +1685,19 @@ function drive(c, input, dt) {
     };
     solve();
     for (const w of c.wheels) {
-      const grab = (w.front ? brakeFront : 1 - brakeFront) * brakeTorque + (hand && !w.front ? rig.handbrake : 0);
+      // A damaged brake on one corner: the car pulls towards the other side.
+      // Anti-lock brakes: a wheel turning slower than the road under it has
+      // pressure let out of its caliper, and gets it back as it spins up
+      // again. The handbrake has its own line and still locks the rear wheels.
+      let through = 1;
+      if (setup.abs && stop && w.normal && w.peak && abs(w.along) > absSlow) {
+        const behind = (abs(w.along) - Math.sign(w.along) * w.omega * radius) / abs(w.along) / w.peak;
+        through = 1 - clamp((behind - absSlip) / (absOpen - absSlip), 0, 1);
+      }
+      w.abs = smooth(w.abs, through, through < w.abs ? 120 : 30, h);
+      const grab =
+        (w.front ? brakeFront : 1 - brakeFront) * brakeTorque * (1 - w.brakeLoss) * w.abs +
+        (hand && !w.front ? rig.handbrake * hand : 0);
       const most = grab + w.resistance,
         response = 1 / wheelInertia - (w.share * w.share * coupling) / (wheelInertia * wheelInertia),
         needed = -(w.omega / h + w.spinUp) / response;
@@ -1345,6 +1709,10 @@ function drive(c, input, dt) {
     for (const w of c.wheels) {
       w.omega = w.held ? 0 : w.omega + w.spinUp * h;
       w.spin += w.omega * h;
+    }
+    if (!c.airborne) {
+      suspend(c, forceX, forceZ, h);
+      for (const w of c.wheels) w.pressed += w.load;
     }
     // The only forces on the body are the four contacts, the slope and the air.
     const ax = forceX / mass,
@@ -1363,10 +1731,16 @@ function drive(c, input, dt) {
     c.z += vz * h;
     c.yaw = wrap(c.yaw + c.turn * h);
   }
-  for (const w of c.wheels) slip += w.sliding;
-  // Stiffer springs and dampers move the weight sooner and let the body lean less.
-  c.ax = smooth(c.ax, sumX / substeps, 9 * rig.stiff, dt);
-  c.az = smooth(c.az, sumZ / substeps, 12 * rig.stiff, dt);
+  c.tcLamp = c.tc < 0.9;
+  c.absLamp = c.wheels.some((w) => w.abs < 0.9);
+  for (const w of c.wheels) {
+    slip += w.sliding;
+    w.normal = w.pressed / substeps;
+    w.hang = max(0, w.ride - rig.droop);
+  }
+  // Acceleration as the driver feels it, for the camera and the instruments.
+  c.ax = smooth(c.ax, sumX / substeps, 9, dt);
+  c.az = smooth(c.az, sumZ / substeps, 12, dt);
   const a = cos(c.yaw),
     b = sin(c.yaw),
     lateral = vx * a - vz * b,
@@ -1380,11 +1754,10 @@ function drive(c, input, dt) {
     for (const w of c.wheels) w.omega = w.dx = w.dy = w.sliding = 0;
   } else c.course = wrap(c.yaw + atan2(sign * lateral, sign * forward));
   c.rpm = smooth(c.rpm, clamp(engineSpeed / rads, idle, redline + 300), 14, dt);
+  cool(c, work / substeps / (rig.power * rig.mass), dt);
   spool(c, clamp(engineSpeed / rads, idle, redline), throttle * clamp((redline + 150 - engineSpeed / rads) / 150, 0, 1), !declutched, dt);
   c.near = road.nearest(c.x, c.z);
   c.camera = wrap(c.camera + wrap(c.course + wrap(c.yaw - c.course) * 0.36 - c.camera) * (1 - exp(-8 * dt)));
-  c.roll = clamp((c.ax * 0.0055) / rig.stiff, -0.075, 0.075);
-  c.pitch = clamp((c.az * 0.0045) / rig.stiff, -0.05, 0.04);
   c.spin += (c.speed * dt) / radius;
   c.slide = smooth(c.slide, clamp(slip / 16, 0, 1), 12, dt);
 }

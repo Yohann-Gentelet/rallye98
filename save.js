@@ -42,13 +42,13 @@ function unpackGhost(text) {
   return new Float32Array(bytes.buffer, 0, floor(bytes.length / 16) * 4);
 }
 
-const recordKey = (regionId, seed, carId) => regionId + ':' + seed + ':' + carId;
+const recordKey = (regionId, seed, carId, weather) => regionId + ':' + seed + (weather ? '~' + weather : '') + ':' + carId;
 function recordFor(stage, car) {
-  return stage.region ? save.records[recordKey(stage.region.id, stage.seed, car.id)] : undefined;
+  return stage.region ? save.records[recordKey(stage.region.id, stage.seed, car.id, stage.custom)] : undefined;
 }
 // Returns true when this run is the new personal best for the stage and car.
 function submitRun(stage, car, splits, samples) {
-  const key = recordKey(stage.region.id, stage.seed, car.id),
+  const key = recordKey(stage.region.id, stage.seed, car.id, stage.custom),
     old = save.records[key];
   rememberStage(stage);
   const better = !old || splits[3] < old.splits[3];
@@ -57,12 +57,14 @@ function submitRun(stage, car, splits, samples) {
   return better;
 }
 function stageEntry(stage) {
-  return save.stages.find((s) => s.seed === stage.seed && s.r === stage.region.id);
+  return save.stages.find((s) => s.seed === stage.seed && s.r === stage.region.id && s.w === stage.custom);
 }
 function rememberStage(stage) {
   let entry = stageEntry(stage);
   if (!entry) {
     entry = { r: stage.region.id, seed: stage.seed, name: stage.name, km: stage.length / 1000, fav: false };
+    // A sky chosen for a custom race, kept so the stage is driven in it again.
+    if (stage.custom) entry.w = stage.custom;
     save.stages.push(entry);
   }
   entry.at = Date.now();

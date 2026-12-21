@@ -15,7 +15,7 @@ const g = Function(
   src +
     `;return {regions,cars,rivals,save,setCar:id=>chassis=cars.find(c=>c.id===id),select:s=>road=s,buildStage,startCar,
     startClock,tickSpecial,wrap,clamp,checkRoute,nextCall,parTime,packGhost,unpackGhost,submitRun,recordFor,
-    toggleFavourite,dailySpecial,weatherFor,newSeason,seasonStage,seasonLength,rivalTimes,standings,stageBoard,persist}`,
+    toggleFavourite,dailySpecial,weatherFor,chooseWeather,conditionOf,newSeason,seasonStage,seasonLength,rivalTimes,standings,stageBoard,persist}`,
 )();
 const { regions, cars, save, wrap, clamp } = g;
 const dt = 1 / 120;
@@ -31,7 +31,11 @@ function pilot(road, c) {
   for (let j = 0; j < 110; j += 2) {
     const bend = wrap(road.at(index + j + 5).yaw - road.at(index + j - 5).yaw);
     const radius = 20 / Math.max(0.01, Math.abs(bend));
-    desired = Math.min(desired, Math.sqrt(mu * (radius * 6 + 11.6 * Math.max(0, j * 2 - 10))));
+    // Over a crest the road falls away and the car goes light, so the tyres
+    // have less to work with: the careful driver allows for it.
+    const crest = Math.max(0, road.at(index + j - 5).grade - road.at(index + j + 5).grade) / 20,
+      limit = mu * (radius * 6 + 11.6 * Math.max(0, j * 2 - 10));
+    desired = Math.min(desired, Math.sqrt(limit / (1 + (limit * crest) / 9.81)));
   }
   const steer = clamp(delta * 3.1 - wrap(c.yaw - c.course) * 3.1 - c.turn * 0.3, -1, 1);
   return {
@@ -125,6 +129,24 @@ const wet = g.buildStage(1, regions[0], 'rain');
 assert.equal(wet.weather, 'rain');
 assert(Math.abs(wet.grip - 0.86) < 1e-9);
 assert.deepEqual(wet.notes, g.buildStage(1, regions[0], 'clear').notes);
+// A custom race mixes a sky with a time of day, and keeps its own records.
+const own = g.weatherFor(1, regions[0]);
+assert.equal(g.chooseWeather(1, regions[0]), own);
+assert.equal(g.chooseWeather(1, regions[0], 'rain', 'night'), 'rain-night');
+assert.equal(g.chooseWeather(1, regions[0], 'clear', 'dusk'), 'dusk');
+assert.equal(g.chooseWeather(1, regions[0], 'fog', 'day'), 'fog');
+const storm = g.buildStage(1, regions[0], 'rain-night');
+assert.equal(storm.sky.name, 'RAIN AT NIGHT');
+assert(storm.sky.lamps && storm.sky.fall === 'rain' && Math.abs(storm.grip - 0.86) < 1e-9);
+assert(storm.sky.light.every((v, i) => v < g.conditionOf('night').light[i]));
+assert.equal(storm.custom, 'rain-night');
+assert.equal(g.buildStage(1, regions[0]).custom, undefined);
+assert.equal(g.conditionOf('clear-night'), null);
+assert.equal(g.conditionOf('bogus'), null);
+g.setCar('206');
+g.submitRun(storm, g.cars.find((c) => c.id === '206'), [1, 2, 3, 99], [0, 0, 0, 0]);
+assert(g.recordFor(storm, g.cars.find((c) => c.id === '206')));
+assert(!g.recordFor(g.buildStage(1, regions[0]), g.cars.find((c) => c.id === '206')));
 console.log('Weather passed.');
 
 // A whole season driven at a fixed pace relative to the field.

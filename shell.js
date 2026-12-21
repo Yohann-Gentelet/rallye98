@@ -123,7 +123,7 @@ function paintKit(tile, ids) {
 // roof-rail x and y, centreline y, centreline z offset.
 // A sculpted profile can supply its own ring, projection boundary and end
 // caps. All three use the same section samples, including the wheel cutouts.
-function shell({ table, axle, tiles, flare, lip = 0.042, flaps = 0x15182a, rearCap = [1.05, 0.9], frontCap = [0.8, 0.7], profile }) {
+function shell({ kit, table, axle, tiles, flare, lip = 0.042, flaps = 0x15182a, rearCap = [1.05, 0.9], frontCap = [0.8, 0.7], profile }) {
   const m = new Mesh(),
     lamp = new Mesh(),
     black = 0x10111a,
@@ -139,6 +139,7 @@ function shell({ table, axle, tiles, flare, lip = 0.042, flaps = 0x15182a, rearC
     const v = a.map((value, k) => mix(value, b[k], t));
     return { hw: v[1], low: v[2], ym: v[3], xb: v[4], yb: v[5], xe: v[6], ye: v[7], yc: v[8], cz: v[9], v };
   }
+  const dim = (c, k) => (floor((c >> 16) * k) << 16) | (floor(((c >> 8) & 255) * k) << 8) | floor((c & 255) * k);
   const columns = [0, ...table.map((row) => row[0])];
   for (const a of [-1, 1]) for (let k = 0; k <= 8; k++) columns.push(a * axle - arch * cos((k * PI) / 8));
   columns.sort((a, b) => a - b);
@@ -188,6 +189,10 @@ function shell({ table, axle, tiles, flare, lip = 0.042, flaps = 0x15182a, rearC
           n = n.map((x) => (x * out) / len);
           const lit = clamp(0.28 - 0.21 * n[0] + 0.69 * n[1] + 0.08 * n[2], 0, 1),
             grey = floor(255 * mix(0.56, 1, lit));
+          if (kit?.carbon(mid, k)) {
+            m.quad(a[k], b[k], b[k + 1], a[k + 1], dim(0x424957, grey / 255));
+            continue;
+          }
           patch(m, a[k], b[k], b[k + 1], a[k + 1], (grey << 16) | (grey << 8) | min(255, grey + 6), flat ? tiles.top + half : tile, flat ? topUV : sideUV);
         }
         continue;
@@ -230,7 +235,6 @@ function shell({ table, axle, tiles, flare, lip = 0.042, flaps = 0x15182a, rearC
   // Narrow cars tuck the floor inside their sills and bumper corners.
   const floorWidth = profile?.floorWidth ?? 0.82;
   m.quad([-floorWidth, 0.2, tail + 0.15], [floorWidth, 0.2, tail + 0.15], [floorWidth, 0.2, nose - 0.15], [-floorWidth, 0.2, nose - 0.15], black);
-  const dim = (c, k) => (floor((c >> 16) * k) << 16) | (floor(((c >> 8) & 255) * k) << 8) | floor((c & 255) * k);
   for (const s of [-1, 1])
     for (const a of [-1, 1]) {
       const zc = a * axle;
@@ -244,6 +248,7 @@ function shell({ table, axle, tiles, flare, lip = 0.042, flaps = 0x15182a, rearC
           ...arc.map((z) => profile.ring(section(z), archHeight(z, zc), s)[0]),
           foot(section(arc.at(-1))),
         ];
+        kit?.flare(m, edge, s, zc, hub, dim);
         const inside = ([, y, z]) => [s * 0.6, y, z];
         for (let i = 1; i < edge.length; i++) {
           const p = edge[i - 1], q = edge[i];
@@ -268,13 +273,13 @@ function shell({ table, axle, tiles, flare, lip = 0.042, flaps = 0x15182a, rearC
       // Road cars pass `flaps: null` and carry no mudflaps.
       if (flaps !== null) m.box(s * 0.8, 0.215, zc - 0.445, 0.25, 0.27, 0.03, flaps);
     }
-  function exhaust(x, y, z0, z1, metal) {
+  function exhaust(x, y, z0, z1, metal, radius = 0.07) {
+    const inner = radius - (metal ? 0.013 : 0.002);
+    const pipe = (j, r, z) => [x + r * cos((j * TAU) / 10), y + r * sin((j * TAU) / 10), z];
     for (let i = 0; i < 10; i++) {
-      const pipe = (j, r, z) => [x + r * cos((j * TAU) / 10), y + r * sin((j * TAU) / 10), z];
-      m.quad(pipe(i, 0.07, z0), pipe(i + 1, 0.07, z0), pipe(i + 1, 0.07, z1), pipe(i, 0.07, z1), i < 5 ? (metal ?? 0x8c8f99) : 0x4b4d58);
-      if (metal) m.quad(pipe(i, 0.07, z1), pipe(i + 1, 0.07, z1), pipe(i + 1, 0.057, z1), pipe(i, 0.057, z1), metal);
-      const r = metal ? 0.057 : 0.068;
-      m.tri(pipe(0, 0, z1 - 0.001), pipe(i, r, z1 - 0.001), pipe(i + 1, r, z1 - 0.001), black);
+      m.quad(pipe(i, radius, z0), pipe(i + 1, radius, z0), pipe(i + 1, radius, z1), pipe(i, radius, z1), i < 5 ? (metal ?? 0x8c8f99) : 0x4b4d58);
+      if (metal) m.quad(pipe(i, radius, z1), pipe(i + 1, radius, z1), pipe(i + 1, inner, z1), pipe(i, inner, z1), metal);
+      m.tri(pipe(0, 0, z1 - 0.001), pipe(i, inner, z1 - 0.001), pipe(i + 1, inner, z1 - 0.001), black);
     }
   }
   // Join successive four-point sections, keeping a different shade on

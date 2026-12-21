@@ -1,6 +1,7 @@
 'use strict';
 // Front end: main menu, garage, time trial list, seed entry and championship.
-// Every screen is drawn over the selected car circling on the start line.
+// Every screen is drawn over the selected car circling on the start line,
+// except the garage and workshop, which have a hall of their own (garage.js).
 const mainItems = ['QUICK RALLY', 'CHAMPIONSHIP', 'TIME TRIAL', 'MULTIPLAYER', 'GARAGE', 'OPTIONS'];
 let menuIndex = 0,
   trialIndex = 0,
@@ -38,7 +39,9 @@ let tunePage = 0,
   tuneRow = 0,
   tuneReset = false;
 // The items on this page that the car has.
-const tuneRows = () => tuneItems.filter((it) => it.page === tunePages[tunePage] && (!it.when || it.when(chassis, rig.steps)));
+const mechanicalPages = tunePages.filter((name) => name !== 'STYLING');
+const workshopPages = () => classOf(chassis) === 'JDM' ? tunePages : mechanicalPages;
+const tuneRows = () => tuneItems.filter((it) => it.page === workshopPages()[tunePage] && (!it.when || it.when(chassis, rig.steps)));
 const tuneChanges = () => Object.values(rig.steps).filter(Boolean).length;
 function tuneStep(item, turn) {
   const tune = (tunes[chassis.id] ??= {}),
@@ -127,11 +130,11 @@ function trialRows() {
   for (const s of save.stages)
     rows.push({
       title: (s.fav ? '★ ' : '') + s.name,
-      detail: regionOf(s.r).name + '   ' + s.km.toFixed(2) + ' KM',
-      best: save.records[recordKey(s.r, s.seed, chassis.id)],
+      detail: regionOf(s.r).name + '   ' + s.km.toFixed(2) + ' KM' + (s.w ? '   ' + (conditionOf(s.w)?.name ?? '') : ''),
+      best: save.records[recordKey(s.r, s.seed, chassis.id, s.w)],
       go() {
         mode = 'trial';
-        loadStage(s.seed, regionOf(s.r));
+        loadStage(s.seed, regionOf(s.r), false, s.w);
         screen = null;
       },
       fav() {
@@ -187,6 +190,12 @@ function menuCommand(key) {
     rallyIndex = (rallyIndex + move + regions.length) % regions.length;
     if (move) stagePick = 0;
     stagePick = (stagePick + turn + 5) % 5;
+    // The fresh special's sky and time of day, kept with the options.
+    if (!stagePick && (key === 'fav' || key === 'next')) {
+      const [name, list] = key === 'fav' ? ['sky', skyChoices] : ['time', timeChoices];
+      save.opts[name] = list[(list.indexOf(save.opts[name] ?? 'auto') + 1) % list.length];
+      persist();
+    }
     if (key === 'accept') {
       region = regions[rallyIndex];
       chassis = cars.find((c) => c.id === save.opts.car) ?? chassis;
@@ -203,10 +212,7 @@ function menuCommand(key) {
   } else if (screen === 'garage') {
     garageRow = (garageRow + move + 5) % 5;
     if (turn && garageRow === 0) nextLivery(turn);
-    else if (turn && garageRow === 1) {
-      cycleTyre(turn);
-      restart();
-    } else if (turn && garageRow < 4) {
+    else if (turn && garageRow > 1 && garageRow < 4) {
       if (mode === 'daily' || mode === 'champ') mode = 'trial';
       if (garageRow === 2) restart('class');
       else {
@@ -216,8 +222,10 @@ function menuCommand(key) {
         restart(cars.indexOf(next) - cars.indexOf(chassis));
       }
     }
-    if (key === 'accept' && garageRow === 4) {
+    if (key === 'accept' && garageRow === 1) openSetup('garage');
+    else if (key === 'accept' && garageRow === 4) {
       screen = 'tune';
+      tunePage = 0;
       tuneRow = 0;
       tuneReset = false;
       // The daily special is driven stock, so tuning leaves it.
@@ -230,7 +238,7 @@ function menuCommand(key) {
     const items = tuneRows();
     tuneRow = (min(tuneRow, items.length) + move + items.length + 1) % (items.length + 1);
     if (key !== 'next') tuneReset = false;
-    if (turn && !tuneRow) tunePage = (tunePage + turn + tunePages.length) % tunePages.length;
+    if (turn && !tuneRow) tunePage = (tunePage + turn + workshopPages().length) % workshopPages().length;
     else if (turn) tuneStep(items[tuneRow - 1], turn);
     if (key === 'fav') {
       Object.assign((tunes[chassis.id] ??= {}), driftSetup);
@@ -364,8 +372,17 @@ function menuHUD() {
       );
       for (const p of [pts[0], pts.at(-1)]) hardDisc(ui, p === pts[0] ? gold : hot, px(p), py(p), 5);
     } else {
-      type('?', 451, 414, 52, gold, 'center', true);
-      type('WEATHER AND ROUTE DECIDED AT THE START', 451, 438, 10, '#9fb0c9', 'center');
+      const label = (id) => (id === 'auto' ? 'ANY' : id === 'day' ? 'DAY' : conditions[id].name);
+      [
+        [padMode ? '□' : 'F', 'WEATHER', save.opts.sky ?? 'auto'],
+        [padMode ? '△' : 'N', 'TIME OF DAY', save.opts.time ?? 'auto'],
+      ].forEach(([button, name, id], i) => {
+        const y = 374 + i * 28;
+        type(button, 318, y, 15, gold, 'center', true);
+        type(name, 336, y, 15, cream, 'left', true);
+        type(label(id), 590, y, 15, id === 'auto' ? '#9fb0c9' : gold, 'right', true);
+      });
+      type('ANY LEAVES IT TO THE ROAD', 451, 434, 10, '#9fb0c9', 'center');
     }
     prompts(['×', 'ENTER', 'DRIVE'], ['D-PAD', 'ARROWS', 'RALLY  /  STAGE'], ['○', '⌫', 'BACK']);
     return;
@@ -404,20 +421,20 @@ function menuHUD() {
     type(about, 41, 346, 12, '#c7daee');
     const rows = [
       ['LIVERY', liveries[chassis.id][liveryIndex(chassis)].name],
-      ['TYRES', tyreLabel()],
+      ['TYRES + ASSISTS', tyre.name + (setup.tc ? '   TC' : '') + (setup.abs ? '   ABS' : '')],
       ['CLASS', classOf(chassis)],
       ['CAR', chassis.name],
-      ['WORKSHOP', changes ? 'TUNED' : 'STOCK'],
+      [classOf(chassis) === 'JDM' ? 'WORKSHOP + STYLING' : 'WORKSHOP', changes ? 'TUNED' : 'STOCK'],
     ];
     rows.forEach(([name, value], i) => {
       const y = 353 + i * 21,
         on = i === garageRow,
-        door = i === 4;
+        door = i === 1 || i === 4;
       if (on) ribbon(32, y, 364, 19, gold);
       type(name, 44, y + 14, 12, on ? ink : cream, 'left', true);
       type((on && !door ? '◄   ' : '') + value + (on ? (door ? '   ' + (padMode ? '×' : 'ENTER') : '   ►') : ''), 386, y + 14, 12, on ? ink : gold, 'right', true);
     });
-    prompts(['D-PAD', 'ARROWS', 'ROW  /  CHANGE'], ['○', '⌫', 'BACK']);
+    prompts(['D-PAD', 'ARROWS', 'ROW  /  CHANGE'], ['R-STICK', 'W A S D', 'LOOK'], ['○', '⌫', 'BACK']);
     return;
   }
   if (screen === 'tune') {
@@ -427,8 +444,8 @@ function menuHUD() {
     sheet(24, 120, 380, 342, 'WORKSHOP', chassis.name);
     const top = !tuneRow;
     if (top) ribbon(32, 160, 364, 21, gold);
-    type('◄   ' + tunePages[tunePage] + '   ►', 214, 175, 13, top ? ink : gold, 'center', true);
-    type(tunePage + 1 + ' / ' + tunePages.length, 386, 175, 10, top ? ink : '#9fb0c9', 'right');
+    type('◄   ' + workshopPages()[tunePage] + '   ►', 214, 175, 13, top ? ink : gold, 'center', true);
+    type(tunePage + 1 + ' / ' + workshopPages().length, 386, 175, 10, top ? ink : '#9fb0c9', 'right');
     items.forEach((it, i) => {
       const y = 188 + i * 23,
         on = i + 1 === tuneRow,
@@ -437,7 +454,11 @@ function menuHUD() {
       type((rig.steps[it.key] ? '• ' : '') + it.name, 44, y + 15, 12, on ? ink : cream, 'left', true);
       type((on ? '◄   ' : '') + value + (on ? '   ►' : ''), 386, y + 15, 12, on ? ink : gold, 'right', true);
     });
-    const note = top ? 'CHOOSE A PART OF THE CAR, THEN A ROW TO CHANGE. EVERY CAR KEEPS ITS OWN SETUP' : items[tuneRow - 1].note;
+    const note = !top
+      ? items[tuneRow - 1].note
+      : items[0]?.page === 'STYLING'
+        ? 'VISUAL ONLY. ROTATE WITH ' + (padMode ? 'THE RIGHT STICK' : 'W A S D') + ' TO INSPECT THE FIT'
+        : 'CHOOSE A PART OF THE CAR, THEN A ROW TO CHANGE. EVERY CAR KEEPS ITS OWN SETUP';
     wrapText(note, 12, 346).forEach((line, i) => type(line, 41, 342 + i * 15, 12, '#c7daee'));
     rect(ui, '#47516a', 41, 366, 346, 2);
     // What the whole setup adds up to, in gold where it differs from stock.

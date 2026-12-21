@@ -10,7 +10,7 @@ let lowres = false;
 // pixel: 320 × 180 on a stage, 640 × 360 in the menus and on the start line.
 // Telemetry keeps the finer grid, for its figures.
 function matchGrid() {
-  const w = debugOn ? 640 : sceneEl.width;
+  const w = debugOn || wheelPages.includes(panelPage) ? 640 : sceneEl.width;
   if (ui.canvas.width !== w) {
     ui.canvas.width = w;
     ui.canvas.height = (w * 9) / 16;
@@ -121,6 +121,44 @@ function mapHUD(car) {
   poly(ui, gold, 0, 38, -27, -25, 0, -14, 27, -25);
   ui.restore();
 }
+// Damage, beside the tach: the car from above with each part where it sits
+// in the shell, grey while sound, yellow when damaged and red when it has
+// all but failed, and the names of the worst of them.
+function damagePanel(c) {
+  const p = c.parts,
+    tyre = (w) => max(1 - w.air, w.leak ? 0.3 : 0),
+    wheel = (w) => max(w.damage, tyre(w), w.damper, w.brakeLoss),
+    worst = (of) => max(...c.wheels.map(of)),
+    heat = clamp((c.temp - tempHot) / (tempCooking - tempHot), 0, 1),
+    gears = c.lostGears.length ? 0.5 : p.gearbox,
+    lines = [
+      ['ENG', p.engine],
+      ['HOT', heat && 0.3 + 0.7 * heat],
+      ['RAD', max(p.radiator, c.coolant < 0.8 ? 1 - c.coolant : 0)],
+      ['TRB', p.turbo],
+      ['GBX', gears],
+      ['EXH', p.exhaust],
+      ['TYRE', worst(tyre)],
+      ['SUSP', worst((w) => max(w.damage, w.damper))],
+      ['BRK', worst((w) => w.brakeLoss)],
+    ]
+      .filter((line) => line[1] >= 0.05)
+      .sort((a, b) => b[1] - a[1]);
+  if (!lines.length) return;
+  const shade = (v) => (v >= 0.5 ? hot : v >= 0.05 ? gold : '#768399'),
+    // The T16's engine, turbo and gearbox sit behind the seats.
+    y = (front, h) => (chassis.midEngine ? 81 - front - h : front);
+  ribbon(-207, 6, 105, 69, panelColor);
+  rect(ui, '#27314a', -189, 9, 12, 63);
+  rect(ui, shade(max(p.radiator, c.coolant < 0.8 ? 1 - c.coolant : 0)), -189, 9, 12, 3);
+  rect(ui, shade(max(p.engine, heat && 0.3 + 0.7 * heat)), -189, y(15, 12), 6, 12);
+  rect(ui, shade(rig.turbo ? p.turbo : 0), -183, y(15, 6), 6, 6);
+  rect(ui, shade(gears), -183, y(24, 9), 6, 9);
+  rect(ui, shade(p.exhaust), -183, 66, 3, 6);
+  for (const w of c.wheels) rect(ui, shade(wheel(w)), w.side < 0 ? -198 : -174, w.front ? 15 : 54, 6, 12);
+  // Room for the three worst on the stage grid.
+  lines.slice(0, 3).forEach(([name, level], i) => type(name, -159, 26 + 21 * i, 13, shade(level), 'left'));
+}
 function instruments(c) {
   ui.save();
   ui.translate(861, 448);
@@ -151,8 +189,12 @@ function instruments(c) {
   type(String(Math.round(abs(c.speed) * 3.6)).padStart(3, '0'), -2, 21, lowres ? 39 : 47, cream, 'center', true);
   type('KM/H', 0, 39, 13, cream, 'center', true);
   ribbon(-94, 20, 48, 41, gold);
-  type(c.gear || 'R', -67, 53, 34, ink, 'center', true);
+  type(c.neutral ? 'N' : c.gear || 'R', -67, 53, 34, ink, 'center', true);
   if (c.braking) type('BRAKE', 0, 58, 12, '#ff5538', 'center');
+  // Lamps for the aids, lit while one is holding the car back.
+  if (c.tcLamp) type('TC', -36, 58, 12, gold, 'center');
+  if (c.absLamp) type('ABS', 40, 58, 12, gold, 'center');
+  damagePanel(c);
   // Boost gauge: ten bars under the gear, lit red while anti-lag fires.
   type('BOOST', -94, 75, 9, cream, 'left', true);
   for (let i = 0; i < 10; i++)
@@ -186,15 +228,17 @@ function hint() {
   }
 }
 function tuning() {
+  if (wheelPages.includes(panelPage)) return wheelPanel();
   rect(ui, 'rgba(4,10,26,.52)', 0, 0, 960, 540);
   rect(ui, '#101d37', 245, 37, 470, 466);
   rect(ui, hot, 245, 37, 470, 5);
-  const top = screen ? 'OPTIONS' : 'PAUSED';
+  const top = panelFrom === 'garage' ? 'GARAGE' : panelFrom === 'grid' ? 'START LINE' : screen ? 'OPTIONS' : 'PAUSED';
   if (panelPage) {
     type(top + '  ›', 273, 64, 13, gold, 'left', true);
     type(panelPages[panelPage].toUpperCase(), 273, 90, 33, cream, 'left', true);
   } else type(top, 273, 83, 33, cream, 'left', true);
-  type(padLost ? 'PAD DISCONNECTED' : padMode ? 'PAD CONNECTED' : 'KEYBOARD', 690, 81, 15, gold, 'right');
+  // The long page titles need the room.
+  if (panelPage !== 'car') type(input.wheel ? 'WHEEL' : padLost ? 'PAD DISCONNECTED' : padMode ? 'PAD CONNECTED' : 'KEYBOARD', 690, 81, 15, gold, 'right');
   // Tighten the rows when the list would run into the input meters.
   const rows = panelRows(),
     meters = !panelPage || panelPage === 'controls',
@@ -218,6 +262,8 @@ function tuning() {
       type(value, 520, base, 16, color, 'right');
     } else if (value) type('‹   ' + value + '   ›', 668, base, 16, color, 'right');
   });
+  const note = rows[selection]?.[3]?.note;
+  if (note) wrapText(note, 12, 400).forEach((line, i) => type(line, 480, 424 + i * 16, 12, '#c7daee', 'center'));
   if (meters) {
     const channels = [
       ['STEER', input.steer],
@@ -274,7 +320,7 @@ function hud(c) {
   }
   if (paused) tuning();
   else if (recoverTimer > 0 || noticeTime > 0 || unsupported) {
-    const text = unsupported ? 'UNMAPPED PAD • TRY CHROME' : recoverTimer ? 'RECOVERING …' : notice;
+    const text = unsupported ? 'CONTROLS  ›  WHEEL SETUP' : recoverTimer ? 'RECOVERING …' : notice;
     ribbon(316, 112, 320, 31, panelColor);
     type(text, 480, 133, 16, gold, 'center', true);
   }
@@ -474,8 +520,8 @@ function stageHUD(c) {
     const best = recordFor(road, chassis),
       ch = save.champ;
     rect(ui, ink, 24, 204, 300, 26);
-    type(tyreLabel(), 41, 222, 13, cream, 'left', true);
-    type(padMode ? '□   TYRES' : 'F   TYRES', 310, 222, 13, gold, 'right', true);
+    type(tyre.name, 41, 222, 13, cream, 'left', true);
+    type(padMode ? '□   TYRES + ASSISTS' : 'F   TYRES + ASSISTS', 310, 222, 13, gold, 'right', true);
     rect(ui, ink, 24, 233, 300, 26);
     type(
       mode === 'champ' && ch
@@ -514,7 +560,7 @@ function stageHUD(c) {
       poly(ui, gold, x + dir * 6, 448, x - dir * 4, 457, x - dir * 4, 439);
     }
     const go =
-        (padMode ? 'R2' : 'W') +
+        (input.throttle ? 'GAS' : padMode ? 'R2' : 'W') +
         '   START' +
         (mode === 'quick' ? '      /      ' + (padMode ? 'L1' : 'N') + '   NEW SPECIAL' : ''),
       wide = max(300, typeWidth(go, 15) + 44);

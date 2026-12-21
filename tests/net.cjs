@@ -9,7 +9,7 @@ const src = ['drive', 'stage', 'debris', 'net'].map((name) => fs.readFileSync(pa
 const game = Function(
   'window',
   src +
-    ';return {carContact,applyContact,buildStage,startCar,startClock,tickSpecial,drive,select:s=>road=s,rig:()=>rig,hullRound,wrap}',
+    ';return {predictContact,netPose,netSnapshot,net,carContact,applyContact,buildStage,startCar,startClock,tickSpecial,drive,select:s=>road=s,rig:()=>rig,hullRound,wrap}',
 )({ addEventListener() {} });
 const { carContact, applyContact, buildStage, startCar, startClock, tickSpecial, hullRound } = game;
 game.select(buildStage(7));
@@ -45,6 +45,40 @@ assert.equal(carContact(body(0, 0, 0, 10), rig, seen(body(0, 30, 0, 10)), rig), 
   assert.equal(hitA.dvx, 0);
   assert(hitA.nx < -0.99 && hitB.nx > 0.99, 'each is pushed away from the other');
 }
+// A square head-on crash stops equal cars, even between network reports.
+{
+  const a = body(0, 0, 0, 20),
+    b = body(0, 3.9, Math.PI, 20),
+    p = { body: b, info: { spec: { radius: 0.3 } }, at: 1050, err: [0, 0, 0],
+      snap: { t: 1000, x: 0, z: 4.9, yaw: Math.PI, vx: 0, vz: -20, w: 0, f: 0 } };
+  const { hitA, hitB } = meet(a, b);
+  applyContact(a, hitA);
+  near(a.speed, 0, 1e-8, 'no head-on rebound');
+  near(hitB.dvz, hitA.peer.dvz, 1e-8, 'peer impulse');
+  game.predictContact(p, hitA);
+  game.net.racing = true;
+  const report = [1030, 0, 0, 4.3, Math.PI, 0, -20, 0, 0, 0, 0, 0, 0, 0, 0];
+  game.netSnapshot(p, report);
+  game.netPose(p, 1060, dt);
+  near(b.vz, 0, 1e-8, 'late pre-impact report cannot repeat the hit');
+  near(b.z - a.z, 3.9 + hitA.depth, 1e-8, 'bumpers meet without overlap');
+  report[0] = 1070;
+  report.push(1, 0, 0.5, 0, 0, 0, 0, 0, 0, 0);
+  game.netSnapshot(p, report);
+  assert.equal(p.snap.t, 1070);
+  assert.deepEqual(p.snap.dent, report.slice(15));
+  game.net.racing = false;
+}
+// A sideswipe retains forward motion while the panels slide past each other.
+{
+  const a = body(0, 0, 0, Math.hypot(2, 25), Math.atan2(2, 25)),
+    b = body(1.7, 0, 0, 15),
+    { hitA, hitB } = meet(a, b);
+  applyContact(a, hitA);
+  applyContact(b, hitB);
+  assert(velocity(a)[1] > 24 && velocity(b)[1] > 15);
+  near(velocity(a)[0] - 1.18 * a.turn, velocity(b)[0] - 1.18 * b.turn, 1e-8, 'no sideways rebound');
+}
 // A rear-end hit: the car behind slows, the car ahead gains, momentum is kept.
 {
   const a = body(0, 0, 0, 20),
@@ -61,6 +95,9 @@ assert.equal(carContact(body(0, 0, 0, 10), rig, seen(body(0, 30, 0, 10)), rig), 
   applyContact(b, hitB, clockB);
   assert(a.speed < 20 && b.speed > 10 && b.speed - a.speed < 4, 'they leave at nearly one speed');
   assert(clockA.knock > 9 && clockA.dent[0] > 0 && clockB.dent[1] > 0, 'nose of one and tail of the other are marked');
+  assert(a.wheels[0].damage > 0 && a.wheels[1].damage > 0 && !a.wheels[2].damage, 'the trailing car took it on the front corners');
+  assert(!a.parts.engine && !a.parts.gearbox && !b.parts.engine, 'a tap at this speed stops short of the engine');
+  assert(b.wheels[2].damage > 0 && b.wheels[3].damage > 0);
   const again = meet(a, b);
   assert(!again.hitA || again.hitA.closing <= 1e-9, 'no second blow once they are parting');
 }

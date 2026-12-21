@@ -32,7 +32,8 @@ const path = require('node:path');
       window.rumbles = [];
       window.pad = pad;
       window.button = (i, value) => (pad.buttons[i] = { pressed: value > 0.5, value });
-      Object.defineProperty(navigator, 'getGamepads', { value: () => [null, pad.connected ? pad : null] });
+      window.simDevices = [];
+      Object.defineProperty(navigator, 'getGamepads', { value: () => [null, pad.connected ? pad : null, ...simDevices] });
     });
     const base = pathToFileURL(path.resolve(__dirname, '../index.html')).href;
     await page.goto(base);
@@ -76,7 +77,7 @@ const path = require('node:path');
       press(15);
       ok(chassis.id === 'delta' && road === original, 'right selects Delta');
       press(9);
-      // Pause: Resume, Retry, New special, Practice loop, Audio, Controls, Game, Main menu.
+      // Game is two rows up from Resume.
       press(12);
       press(12);
       press(0);
@@ -100,7 +101,7 @@ const path = require('node:path');
         'voiced start and chase camera',
       );
       pad.axes[0] = -0.055;
-      ticks(120);
+      ticks(150);
       ok(
         input.gas > 0.47 && input.gas < 0.51 && input.steer === 0 && car.speed > 2,
         'analog throttle and stick dead zone',
@@ -125,6 +126,7 @@ const path = require('node:path');
       );
       ok(car.turn > turn && car.yaw - car.course > 0.045, 'rear lock increases rotation during turn-in');
       const buzz = () => (vibrate(performance.now()), rumbles.at(-1));
+      for (let i = 0; i < 30 && rumble.slide(car) < 0.1; i++) ticks(1);
       ok(buzz()?.weakMagnitude > 0.2, 'a slide rumbles the weak motor');
       button(0, 0);
       pad.axes[0] = -0.6;
@@ -169,11 +171,11 @@ const path = require('node:path');
       press(14);
       ok(setup.deadzone < 0.09, 'dead zone');
       press(1);
-      ok(paused && panelPage === '' && selection === 5, 'Circle steps back to the top level on Controls');
+      ok(paused && panelPage === '' && panelRows()[selection][3]?.page === 'controls', 'Circle steps back to the top level on Controls');
       press(12);
       press(0);
       ok(panelPage === 'audio', 'Audio sub-menu');
-      for (let i = 0; i < 5; i++) press(13);
+      for (let i = 0; i < panelRows().findIndex(([label]) => label === 'Co-driver voice'); i++) press(13);
       press(14);
       ok(volumes.voice === 0.9 && save.opts.volumes.voice === 0.9, 'co-driver volume is stored');
       press(15);
@@ -293,6 +295,8 @@ const path = require('node:path');
       press(1);
       press(12);
       press(0);
+      ok(screen === 'rally', 'Quick Rally opens the stage picker');
+      press(0);
       ok(!screen && mode === 'quick' && race.phase === 'ready', 'quick rally from the menu');
       const fresh = road.seed;
       loadStage(seed, regions[0]);
@@ -330,6 +334,68 @@ const path = require('node:path');
     await page.evaluate(() => {
       if (race.phase !== 'ready' || race.best) throw Error('new keyboard stage');
       paint();
+    });
+    await page.goto(base + '?practice');
+    await page.evaluate(() => {
+      pad.connected = false;
+      const [rim, pedals, shifter, lever] = ['Simagic', 'USB pedals', 'SHH', 'Handbrake'].map((id, i) => ({
+        index: i + 2, id, connected: true, axes: [0, 1], buttons: [{ value: 0 }],
+      }));
+      simDevices.push(rim, pedals, shifter, lever);
+      poll();
+      command('pause');
+      const choose = (label) => {
+        selection = panelRows().findIndex(([s]) => s === label);
+        command('accept');
+      };
+      choose('Controls');
+      choose('Wheel setup');
+      choose('Steering');
+      for (const n of [0.55, -0.75, 0]) {
+        rim.axes[0] = n;
+        poll();
+        paint();
+      }
+      choose('Throttle');
+      pedals.axes[1] = -1;
+      poll();
+      pedals.axes[1] = 1;
+      poll();
+      choose('Handbrake');
+      lever.axes[0] = 1;
+      poll();
+      lever.axes[0] = 0;
+      poll();
+      choose('Gearbox and H-pattern');
+      choose('Gearbox');
+      choose('Gearbox');
+      choose('Gear 2');
+      shifter.buttons[0].value = 1;
+      poll();
+      paint();
+      if (input.gate !== 2 || wheel.capture) throw Error('H-pattern binding');
+      command('back');
+      if (panelPage !== 'wheel') throw Error('return to wheel setup');
+      paint();
+      pause(false);
+      lever.axes[0] = 0.4;
+      pedals.axes[1] = 0;
+      rim.axes[0] = -0.375;
+      poll();
+      update(1 / 120);
+      if (car.gear !== 2 || !input.wheel || car.steer > -0.48 || input.gas < 0.48 || input.hand < 0.38)
+        throw Error('simultaneous calibrated inputs');
+      pedals.connected = false;
+      poll();
+      if (!paused || input.gas) throw Error('unplugging pedals');
+      console.log('PASS wheel setup, four devices, direct steering and disconnect');
+    });
+    await page.reload();
+    await page.evaluate(() => {
+      simDevices.push({ index: 2, id: 'USB pedals', connected: true, axes: [0, -1], buttons: [] });
+      poll();
+      if (input.gas !== 1 || wheel.armed) throw Error('saved wheel settings');
+      console.log('PASS saved calibration after device order change');
     });
     if (errors.length) throw errors[0];
   } finally {

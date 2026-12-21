@@ -366,41 +366,45 @@ function skylineWheel(tile) {
   });
 }
 
-function skylineDetails({ m, body, dim, exhaust, loft, section }) {
-  // Body-colour leading edge and the darker adjustable trailing blade.
-  const span = (x) => [
-    [x, 1.22, -1.936],
-    [x, 1.248, -2.059],
-    [x, 1.258, -2.226],
-    [x, 1.23, -2.226],
-    [x, 1.207, -2.059],
-    [x, 1.183, -1.936],
-  ];
-  const a = span(-0.76),
-    b = span(0.76);
-  [0xfafcff, 0x444955, 0x1e202b, 0x12131a, dim(body, 0.51), dim(body, 0.77)].forEach((col, i) => {
-    const j = (i + 1) % a.length;
-    m.quad(a[i], a[j], b[j], b[i], col);
-  });
+function skylineDetails({ factoryWing = true, m, body, dim, exhaust, loft, section }) {
+  if (factoryWing) {
+    // Body-colour leading edge and the darker adjustable trailing blade.
+    const span = (x) => [
+      [x, 1.22, -1.936],
+      [x, 1.248, -2.059],
+      [x, 1.258, -2.226],
+      [x, 1.23, -2.226],
+      [x, 1.207, -2.059],
+      [x, 1.183, -1.936],
+    ];
+    const a = span(-0.76),
+      b = span(0.76);
+    [0xfafcff, 0x444955, 0x1e202b, 0x12131a, dim(body, 0.51), dim(body, 0.77)].forEach((col, i) => {
+      const j = (i + 1) % a.length;
+      m.quad(a[i], a[j], b[j], b[i], col);
+    });
+  }
   for (const s of [-1, 1]) {
     const p = (x, y, z) => [x * s, y, z],
       shade = (k) => dim(body, k * (s < 0 ? 1 : 0.92));
-    const stand = [
-      [0.536, 0.716, 1.005, -1.781, -2.105],
-      [0.581, 0.684, 1.061, -1.815, -2.084],
-      [0.633, 0.693, 1.117, -1.919, -2.071],
-      [0.673, 0.752, 1.214, -1.963, -2.142],
-    ].map(([i, o, y, f, r]) => [p(i, y, f), p(o, y, f), p(o, y, r), p(i, y, r)]);
-    loft(stand, [shade(0.86), shade(0.81), shade(0.55), shade(0.44)]);
-    const end = [
-      [-1.868, 1.177, 1.215, 0.754],
-      [-1.956, 1.156, 1.249, 0.778],
-      [-2.129, 1.154, 1.282, 0.785],
-      [-2.253, 1.193, 1.295, 0.794],
-    ].map(([z, l, h, x]) => [p(x - 0.057, h, z), p(x, h, z), p(x, l, z), p(x - 0.057, l, z)]);
-    loft(end, [0xfbfcff, shade(0.83), shade(0.52), shade(0.62)]);
-    m.quad(...end[0], shade(0.83));
-    m.quad(...end.at(-1), shade(0.66));
+    if (factoryWing) {
+      const stand = [
+        [0.536, 0.716, 1.005, -1.781, -2.105],
+        [0.581, 0.684, 1.061, -1.815, -2.084],
+        [0.633, 0.693, 1.117, -1.919, -2.071],
+        [0.673, 0.752, 1.214, -1.963, -2.142],
+      ].map(([i, o, y, f, r]) => [p(i, y, f), p(o, y, f), p(o, y, r), p(i, y, r)]);
+      loft(stand, [shade(0.86), shade(0.81), shade(0.55), shade(0.44)]);
+      const end = [
+        [-1.868, 1.177, 1.215, 0.754],
+        [-1.956, 1.156, 1.249, 0.778],
+        [-2.129, 1.154, 1.282, 0.785],
+        [-2.253, 1.193, 1.295, 0.794],
+      ].map(([z, l, h, x]) => [p(x - 0.057, h, z), p(x, h, z), p(x, l, z), p(x - 0.057, l, z)]);
+      loft(end, [0xfbfcff, shade(0.83), shade(0.52), shade(0.62)]);
+      m.quad(...end[0], shade(0.83));
+      m.quad(...end.at(-1), shade(0.66));
+    }
     // Slender foot and faceted mirror shell with a recessed blue lens.
     const mirror = [
       [0.747, 0.897, 0.98, 0.528, 0.392],

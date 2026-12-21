@@ -2,8 +2,8 @@
 // Alternative paint. A livery is a colour transform applied to the car's
 // atlas tiles and to its untextured panels, so decals and glass stay put.
 const carTiles = {
-  206: [8, 9, 10, 15, 17, 18, 19, 20, 21, 22, 24, 25, 27],
-  delta: [33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 44, 45, 46, 59, 60],
+  206: [17, 18, 19, 20, 21, 22, 23, 24, 25],
+  delta: [33, 34, 35, 36, 37, 38, 39, 40, 41, 43],
   impreza: [64, 65, 66, 67, 68, 69, 70, 71, 72],
   lancer: [74, 75, 76, 77, 78, 79, 80, 81, 82],
   celica: [84, 85, 86, 87, 88, 89, 90, 91, 92],
@@ -49,16 +49,28 @@ function repaintHue(from, to, width = 34) {
     return [out[0] + low, out[1] + low, out[2] + low];
   };
 }
+// The ST205 number panels stay white. Reverse the small sponsor print on navy.
+function repaintCelica(target, dark = false) {
+  const paint = repaintNeutral(target),
+    white = parseInt(celicaPaper.slice(1), 16),
+    ink = [white >> 16, (white >> 8) & 255, white & 255],
+    sponsor = parseInt(celicaSponsor.slice(1), 16);
+  return (r, g, b) => {
+    const color = (r << 16) | (g << 8) | b;
+    if (color === white || (dark && color === sponsor)) return ink;
+    return paint(r, g, b);
+  };
+}
 const liveries = {
   206: [
     { name: 'WORKS SILVER' },
-    { name: 'ROSSO', paint: repaintNeutral([222, 40, 44]) },
-    { name: 'MIDNIGHT', paint: repaintNeutral([52, 62, 104]) },
+    { name: 'ROSSO', paint: repaintNeutral([222, 40, 44]), panels: peugeotPaint },
+    { name: 'MIDNIGHT', paint: repaintNeutral([52, 62, 104]), panels: peugeotPaint, ink: peugeotWhite },
   ],
   delta: [
     { name: 'MARTINI WHITE' },
-    { name: 'GIALLO', paint: repaintNeutral([252, 208, 44]) },
-    { name: 'NOTTE', paint: repaintNeutral([46, 54, 92]) },
+    { name: 'GIALLO', paint: repaintNeutral([252, 208, 44]), panels: deltaPaint },
+    { name: 'NOTTE', paint: repaintNeutral([46, 54, 92]), panels: deltaPaint, ink: deltaWhite },
   ],
   impreza: [
     { name: 'WORKS BLUE' },
@@ -73,13 +85,13 @@ const liveries = {
   ],
   celica: [
     { name: 'WORKS WHITE' },
-    { name: 'GIALLO', paint: repaintNeutral([252, 208, 44]) },
-    { name: 'NOTTE', paint: repaintNeutral([46, 54, 92]) },
+    { name: 'GIALLO', paint: repaintCelica([252, 208, 44]) },
+    { name: 'NOTTE', paint: repaintCelica([46, 54, 92], true) },
   ],
   t16: [
     { name: 'WORKS WHITE' },
-    { name: 'ROSSO', paint: repaintNeutral([222, 40, 44]) },
-    { name: 'NOTTE', paint: repaintNeutral([46, 54, 92]) },
+    { name: 'ROSSO', paint: repaintNeutral([222, 40, 44]), panels: t16Paint },
+    { name: 'NOTTE', paint: repaintNeutral([46, 54, 92]), panels: t16Paint, ink: t16White },
   ],
   // The JDM cars are painted white, so every colour is a repaint.
   rx7: [
@@ -117,14 +129,27 @@ const liveryIndex = (car) => min(save.opts.livery?.[car.id] ?? 0, liveries[car.i
 function applyLivery() {
   const index = liveryIndex(chassis),
     key = chassis.id + ':' + index;
-  if (key === wearing) return;
+  const changed = models[chassis.id].fit?.(rig.steps);
+  if (!changed && key === wearing) return;
   wearing = key;
   paintLivery(chassis, index);
 }
 // One car model's tiles and untextured panels, in one of its liveries.
 function paintLivery(car, index) {
-  const paint = liveries[car.id][index].paint,
+  const { paint, panels, ink } = liveries[car.id][index],
     g = canvas(256, 256);
+  models[car.id].recolor(paint);
+  // A procedural finish can draw the lettering after tinting the bodywork.
+  if (panels) {
+    panels((tile, size, draw) => {
+      g.clearRect(0, 0, size, size);
+      g.save();
+      draw(g);
+      g.restore();
+      render.patch(tile, g.canvas);
+    }, paint, ink);
+    return;
+  }
   for (const tile of carTiles[car.id]) {
     g.clearRect(0, 0, 256, 256);
     g.drawImage(baseAtlas, (tile % 16) * 256, floor(tile / 16) * 256, 256, 256, 0, 0, 256, 256);
@@ -141,7 +166,6 @@ function paintLivery(car, index) {
     }
     render.patch(tile, g.canvas);
   }
-  models[car.id].recolor(paint);
 }
 function nextLivery(turn) {
   const count = liveries[chassis.id].length;

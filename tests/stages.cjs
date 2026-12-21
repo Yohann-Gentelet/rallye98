@@ -18,11 +18,14 @@ const {
   wrap,
   clamp,
   checkRoute,
+  drive,
+  resetOnRoad,
+  dentBody,
   stageCollision,
   upcoming,
 } = Function(
   src +
-    ';return {nextCall,callFor,phrasing,voiceClips,setCar:id=>chassis=cars.find(c=>c.id===id),select:s=>road=s,buildStage,startCar,startClock,tickSpecial,wrap,clamp,checkRoute,stageCollision,upcoming}',
+    ';return {nextCall,callFor,phrasing,voiceClips,setCar:id=>chassis=cars.find(c=>c.id===id),select:s=>road=s,buildStage,startCar,startClock,tickSpecial,wrap,clamp,checkRoute,drive,resetOnRoad,dentBody,stageCollision,upcoming}',
 )();
 const model = process.argv[3] || '206';
 assert(setCar(model));
@@ -64,15 +67,170 @@ c.course = c.yaw = (toward * Math.PI) / 2;
 c.speed = 20;
 c.near = a.nearest(c.x, c.z);
 stageCollision(c, clock);
-assert(c.speed < 10 && clock.impact > 0 && clock.penalty === 0);
+assert(c.speed < 1e-8 && clock.impact > 0 && clock.penalty === 0);
+assert(clock.dent[0] > 0.8 && clock.dent[2] > 0.8, 'a direct tree hit crushes both halves of the nose');
+{
+  const side = startClock();
+  const body = { yaw: Math.PI / 2, lights: { front: [true, true], rear: [true, true] } };
+  side.time = 3;
+  dentBody(body, side, 0, 1, 0.4);
+  assert(Math.abs(side.dent[8] - 0.4) < 1e-8, 'right door');
+  assert(side.dent.slice(4, 7).every((v) => v === 0), 'opposite side stays straight');
+  side.time = 5;
+  dentBody(body, side, 0, 1, 0.8);
+  assert.equal(side.dent[8], 1, 'repeated impacts accumulate up to the crush limit');
+  assert.equal(side.damageLog[0].time, 3);
+  assert(side.damageLog[0].dent[8] < 0.41, 'replay retains the earlier damage');
+  dentBody(body, side, -0.8, -0.6, 1, 1.08);
+  assert(side.dent[0] > 0.7 && side.dent[6] > 0.5 && side.dent[2] < 0.05, 'front left corner');
+  assert(startClock().dent.every((v) => v === 0), 'clean at restart');
+}
+// Compare identical cars on the same road, changing only the impact.
+{
+  function crash(nx, nz, along, deltaV) {
+    const car = startCar();
+    car.yaw = car.course = 0;
+    dentBody(car, startClock(), nx, nz, deltaV * 0.045, along, deltaV);
+    return car;
+  }
+  setCar('206');
+  const clean = crash(0, -1, 0, 0),
+    light = crash(0, -1, 0, 3),
+    medium = crash(0, -1, 0, 12),
+    hard = crash(0, -1, 0, 23),
+    rear = crash(0, 1, 0, 23),
+    left = crash(1, 0, 1.15, 23),
+    right = crash(-1, 0, 1.15, 23);
+  // Lamp glass goes before anything mechanical, on the side that was hit.
+  const lamps = (car) => [...car.lights.front, ...car.lights.rear].map(Number).join('');
+  assert.equal(lamps(light), '1111');
+  assert.equal(lamps(crash(0, -1, 0, 9)), '0011', 'square on at 32 km/h: both headlamps');
+  assert.equal(lamps(crash(0.6, -0.8, 0.9, 6)), '0111', 'a tap on the front left corner: that lamp alone');
+  assert.equal(lamps(crash(-0.6, -0.8, 0.9, 6)), '1011');
+  assert.equal(lamps(rear), '1100', 'the tail lamps go in a rear hit');
+  assert.equal(lamps(crash(1, 0, 0, 23)), '1111', 'a blow on the door reaches none of them');
+  assert(!crash(0, -1, 0, 9).parts.engine);
+  const sum = (car) => Object.values(car.parts).reduce((t, v) => t + v, 0);
+  assert.equal(sum(light), 0);
+  assert(light.wheels.every((w) => !w.damage && !w.leak && !w.damper && !w.brakeLoss));
+  // A blow reaches the parts in the order they sit behind the nose.
+  assert(medium.parts.radiator > 0 && medium.parts.turbo > 0 && !medium.parts.engine && !medium.parts.gearbox);
+  assert(hard.parts.radiator === 1 && hard.parts.engine > 0.8 && hard.parts.turbo > medium.parts.turbo);
+  assert.equal(hard.lostGears.length, 2, 'a wrecked gearbox has lost two gears');
+  assert(hard.lostGears.includes(1), 'starting with the one it was in');
+  assert(!rear.parts.engine && !rear.parts.radiator && !rear.parts.turbo && rear.parts.exhaust > 0.9);
+  assert(rear.wheels[2].damage > 0 && !rear.wheels[0].damage);
+  assert(left.wheels[0].damage > 0.9 && left.wheels.slice(1).every((w) => !w.damage));
+  assert(left.wheels[0].leak > 0.9 && left.wheels[0].damper === 1 && left.wheels[0].brakeLoss > 0.7);
+  assert(left.wheels.slice(1).every((w) => !w.leak && !w.damper && !w.brakeLoss), 'only the wheel that was hit');
+  assert(left.parts.engine < 0.2 && !left.parts.gearbox && left.parts.radiator < 0.5, 'a blow on the wheel barely reaches the engine');
+  const controls = { gas: 1, brake: 0, steer: 0, hand: false };
+  for (const car of [clean, medium, hard, left, right]) drive(car, controls, dt);
+  assert(left.wheels[0].capacity < clean.wheels[0].capacity);
+  assert(left.wheels[0].resistance > clean.wheels[0].resistance);
+  assert(left.wheels[0].angle < clean.wheels[0].angle && right.wheels[1].angle > clean.wheels[1].angle);
+  for (let i = 1; i < 360; i++)
+    for (const car of [clean, medium, hard, left, right]) drive(car, controls, dt);
+  assert(clean.speed > medium.speed && medium.speed > hard.speed && hard.speed > 0);
+  assert(clean.boost > 0.9 && medium.boost < clean.boost && hard.boost < 0.2, 'boost leaks away');
+  assert(hard.gear > 1 && !hard.lostGears.includes(hard.gear), 'the box pulls away in a gear it still has');
+  assert(medium.turbo > 0.5 && hard.turbo < 0.02 && hard.boost < 1e-3, 'a leak still whistles, a wrecked turbo has stopped');
+  assert(left.yaw < clean.yaw && clean.yaw < right.yaw, 'opposite corner hits pull in opposite directions');
+  assert.equal(left.wheels[0].air, 0, 'a blowout is flat within seconds');
+  assert(Math.abs(left.roll - clean.roll) > 0.005 && left.wheels[0].normal < 0.5 * left.wheels[1].normal, 'the car sits down on the flat tyre');
+  console.log('Speed after 3s (clean, medium, hard) km/h', [clean, medium, hard].map((car) => Math.round(car.speed * 3.6)));
+  // A holed radiator: fine at first, then the engine boils and wears.
+  const flatOut = (car, seconds) => {
+    for (let i = 0; i < seconds * 120; i++) {
+      drive(car, controls, dt);
+      // Hold it on the test road: only the engine is of interest here.
+      car.x = car.z = 0;
+      car.near = a.nearest(0, 0);
+    }
+  };
+  const holed = crash(0, -1, 0, 0),
+    sound = crash(0, -1, 0, 0);
+  holed.parts.radiator = 0.5;
+  flatOut(holed, 10);
+  flatOut(sound, 10);
+  assert(holed.coolant < 1 && holed.temp < 108 && !holed.parts.engine, 'no harm while coolant is left');
+  flatOut(holed, 110);
+  flatOut(sound, 110);
+  console.log('Coolant °C after 2 min flat out (sound, holed radiator)', Math.round(sound.temp), Math.round(holed.temp), 'engine', holed.parts.engine.toFixed(2));
+  assert(sound.temp > 85 && sound.temp < 105 && !sound.parts.engine, 'a sound engine holds its temperature');
+  assert(holed.coolant === 0 && holed.temp > 118 && holed.parts.engine > 0.2 && holed.parts.engine < 1, 'out of coolant it overheats and is damaged');
+  // Lifting off lets it cool.
+  const peak = holed.temp;
+  for (let i = 0; i < 20 * 120; i++) drive(holed, { gas: 0, brake: 0, steer: 0, hand: false }, dt);
+  assert(holed.temp < peak - 5);
+  // A damaged brake on one side pulls the car to the other under braking.
+  const pull = crash(0, -1, 0, 0);
+  pull.wheels[0].brakeLoss = 1;
+  pull.speed = 30;
+  for (let i = 0; i < 120; i++) drive(pull, { gas: 0, brake: 1, steer: 0, hand: false }, dt);
+  assert(pull.yaw > 0.02, 'no front left brake: the right one turns the car right');
+  // A blown damper leaves its corner bouncing after a bump.
+  const travel = (blown) => {
+    const car = crash(0, -1, 0, 0);
+    car.wheels[0].damper = blown;
+    car.heaveRate = -1.5;
+    let swing = 0;
+    for (let i = 0; i < 240; i++) {
+      drive(car, { gas: 0, brake: 0, steer: 0, hand: false }, dt);
+      if (i > 60) swing = Math.max(swing, Math.abs(car.wheels[0].ride));
+    }
+    return swing;
+  };
+  assert(travel(1) > travel(0) * 1.5, 'the corner keeps moving');
+  const before = JSON.stringify([left.wheels.map((w) => [w.damage, w.air, w.leak, w.damper, w.brakeLoss]), left.parts]);
+  hard.temp = 111;
+  resetOnRoad(left, startClock());
+  resetOnRoad(hard, startClock());
+  assert.equal(JSON.stringify([left.wheels.map((w) => [w.damage, w.air, w.leak, w.damper, w.brakeLoss]), left.parts]), before, 'recovery repairs nothing');
+  assert(hard.lostGears.length === 2 && hard.temp === 111 && hard.parts.engine > 0.8 && lamps(hard) === '0011');
+  assert(startCar().wheels.every((w) => !w.damage && w.air === 1) && !sum(startCar()) && !startCar().lostGears.length);
+  // Failures are announced once each, one at a time.
+  {
+    const car = startCar(60),
+      clock = startClock();
+    clock.phase = 'running';
+    car.yaw = car.course = car.near.yaw;
+    dentBody(car, clock, -Math.sin(car.yaw), -Math.cos(car.yaw), 1, 0, 23);
+    const lines = [];
+    for (let i = 0; i < 12 * 120; i++) {
+      const line = tickSpecial(car, clock, { gas: 0, brake: 0, steer: 0, hand: true }, dt);
+      if (line) lines.push(line);
+    }
+    assert(['RADIATOR LEAKING', 'TURBO GONE', 'ENGINE MISFIRING', '1ST GEAR LOST', 'DAMPER BLOWN'].every((l) => lines.includes(l)), lines.join());
+    assert.equal(new Set(lines).size, lines.length, 'nothing is said twice: ' + lines.join());
+  }
+  setCar('t16');
+  const mid = crash(0, 1, 0, 23),
+    nose = crash(0, -1, 0, 23);
+  assert(mid.parts.engine > 0.8 && mid.parts.turbo === 1 && !mid.parts.radiator, 'the engine is behind the seats');
+  assert(nose.parts.radiator === 1 && !nose.parts.engine && !nose.parts.turbo, 'and the radiator in the nose');
+  dentBody(mid, startClock(), 0, 1, 1, 0, 40);
+  assert(mid.parts.engine === 1 && mid.lostGears.length === 2, 'never more than two gears');
+  for (let i = 0; i < 600; i++) drive(mid, controls, dt);
+  assert(mid.speed > 5, 'a wrecked car still limps to the finish');
+  assert(mid.wheels.every((w) => w.damage <= 1));
+  setCar(model);
+  startCar();
+}
 const bridge = a.features.find((f) => f.kind === 'bridge');
 const rail = startCar(bridge.s);
 const railLimit = rail.near.width + 0.34 - 0.9;
 rail.x += rail.near.p.rx * (railLimit + 0.6);
 rail.z += rail.near.p.rz * (railLimit + 0.6);
 rail.near = a.nearest(rail.x, rail.z);
+rail.course = rail.near.yaw + 0.1;
+rail.speed = 25;
+const railYaw = rail.near.yaw;
 stageCollision(rail, clock);
+assert(rail.speed > 23 && rail.speed < 25);
+assert(Math.abs(wrap(rail.course - railYaw)) < 1e-8);
 assert(rail.near.d < railLimit + 0.01);
+assert(!rail.powerLoss && rail.wheels.every((w) => !w.damage), 'light scrape stays cosmetic');
 const off = startCar(50);
 off.x += 14;
 off.near = a.nearest(off.x, off.z);

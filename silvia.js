@@ -271,26 +271,28 @@ function paintSilvia(kit, tile) {
   });
 }
 
-function silviaDetails({ m, lamp, body, dim, exhaust, loft }) {
+function silviaDetails({ factoryWing = true, m, lamp, body, dim, exhaust, loft }) {
   for (const s of [-1, 1]) {
     const p = (x, y, z) => [x * s, y, z],
       shade = (k) => dim(body, k * (s < 0 ? 1 : 0.92));
-    // Three-stay Aero spoiler. The blade drops and narrows at its tips.
-    const wing = [
-      [0, 1.143, -1.961, -2.163, 0.041],
-      [0.401, 1.148, -1.955, -2.156, 0.04],
-      [0.608, 1.147, -1.954, -2.142, 0.044],
-      [0.723, 1.123, -1.932, -2.113, 0.048],
-      [0.777, 1.084, -1.934, -2.083, 0.049],
-    ].map(([x, y, f, r, h]) => [p(x, y - 0.025, f), p(x, y, r), p(x, y - h, r), p(x, y - h - 0.012, f)]);
-    loft(wing, [0xfbfcff, shade(0.69), shade(0.44), shade(0.8)]);
-    m.quad(...wing.at(-1), shade(0.81));
-    const stay = [
-      [0.527, 0.638, 0.942, -1.791, -2.059],
-      [0.56, 0.624, 1.016, -1.905, -2.07],
-      [0.588, 0.643, 1.123, -1.981, -2.118],
-    ].map(([a, b, y, f, r]) => [p(a, y, f), p(b, y, f), p(b, y, r), p(a, y, r)]);
-    loft(stay, [shade(0.89), shade(0.84), shade(0.56), shade(0.48)]);
+    if (factoryWing) {
+      // Three-stay Aero spoiler. The blade drops and narrows at its tips.
+      const wing = [
+        [0, 1.143, -1.961, -2.163, 0.041],
+        [0.401, 1.148, -1.955, -2.156, 0.04],
+        [0.608, 1.147, -1.954, -2.142, 0.044],
+        [0.723, 1.123, -1.932, -2.113, 0.048],
+        [0.777, 1.084, -1.934, -2.083, 0.049],
+      ].map(([x, y, f, r, h]) => [p(x, y - 0.025, f), p(x, y, r), p(x, y - h, r), p(x, y - h - 0.012, f)]);
+      loft(wing, [0xfbfcff, shade(0.69), shade(0.44), shade(0.8)]);
+      m.quad(...wing.at(-1), shade(0.81));
+      const stay = [
+        [0.527, 0.638, 0.942, -1.791, -2.059],
+        [0.56, 0.624, 1.016, -1.905, -2.07],
+        [0.588, 0.643, 1.123, -1.981, -2.118],
+      ].map(([a, b, y, f, r]) => [p(a, y, f), p(b, y, f), p(b, y, r), p(a, y, r)]);
+      loft(stay, [shade(0.89), shade(0.84), shade(0.56), shade(0.48)]);
+    }
     // Mirrors project from the forward corner of the door glass.
     const mirror = [
       [0.717, 0.807, 0.902, 0.551, 0.447],
@@ -323,24 +325,26 @@ function silviaDetails({ m, lamp, body, dim, exhaust, loft }) {
     m.quad(...spat.at(-1), shade(0.51));
     m.quad(p(0.797, 0.179, 1.628), p(0.738, 0.136, 1.907), p(0.747, 0.098, 1.936), p(0.797, 0.113, 1.628), 0x21222c);
   }
-  // The inverted triangle is both the centre support and a high stop light.
-  const mount = [
-    [0.026, 0.941, -1.939, -2.09],
-    [0.04, 1.012, -1.98, -2.11],
-    [0.127, 1.111, -2.006, -2.161],
-  ].map(([x, y, f, r]) => [
-    [-x, y, f],
-    [x, y, f],
-    [x, y, r],
-    [-x, y, r],
-  ]);
-  loft(mount, [dim(body, 0.7), dim(body, 0.76), dim(body, 0.54), dim(body, 0.76)]);
-  const lens = [
-    [-0.095, 1.095, -2.159],
-    [0.095, 1.095, -2.159],
-    [0, 1.024, -2.124],
-  ];
-  m.tri(...lens, 0x8e0f1f);
-  lamp.tri(...lens, 0xff4021);
+  if (factoryWing) {
+    // The inverted triangle is both the centre support and a high stop light.
+    const mount = [
+      [0.026, 0.941, -1.939, -2.09],
+      [0.04, 1.012, -1.98, -2.11],
+      [0.127, 1.111, -2.006, -2.161],
+    ].map(([x, y, f, r]) => [
+      [-x, y, f],
+      [x, y, f],
+      [x, y, r],
+      [-x, y, r],
+    ]);
+    loft(mount, [dim(body, 0.7), dim(body, 0.76), dim(body, 0.54), dim(body, 0.76)]);
+    const lens = [
+      [-0.095, 1.095, -2.159],
+      [0.095, 1.095, -2.159],
+      [0, 1.024, -2.124],
+    ];
+    m.tri(...lens, 0x8e0f1f);
+    lamp.tri(...lens, 0xff4021);
+  }
   exhaust(-0.513, 0.245, -1.954, -2.218, 0xaac7e3);
 }
