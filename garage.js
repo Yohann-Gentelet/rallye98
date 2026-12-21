@@ -138,7 +138,10 @@ function garageScene(render) {
     }
     seen = now;
     const [turn, lift] = look.map((v) => (abs(v) < 0.15 ? 0 : clamp(v, -1, 1)));
-    idle = turn || lift || views[part] ? 0 : idle + dt;
+    const [dx, dy] = mouse.orbit();
+    angle += dx * .009;
+    tilt -= dy * .004;
+    idle = turn || lift || dx || dy || views[part] ? 0 : idle + dt;
     // Left alone for a while, the camera drifts on around the car.
     angle = wrap(angle + (turn * 2.1 + 0.21 * clamp((idle - 4) / 2, 0, 1)) * dt);
     tilt = clamp(tilt - lift * 1.1 * dt, 0.03, 0.72);

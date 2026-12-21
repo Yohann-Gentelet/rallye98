@@ -1308,7 +1308,7 @@ function stageCollision(c, clock) {
 function tickSpecial(c, clock, controls, dt) {
   if (clock.phase === 'finished') return;
   if (clock.phase === 'ready') {
-    if (controls.gas <= 0.05) return;
+    if (controls.gas <= 0.05 && !clock.startRequested) return;
     clock.phase = 'countdown';
   }
   if (clock.phase === 'countdown') {

@@ -5,6 +5,7 @@
 const mainItems = ['QUICK RALLY', 'CHAMPIONSHIP', 'TIME TRIAL', 'MULTIPLAYER', 'GARAGE', 'OPTIONS'];
 let menuIndex = 0,
   trialIndex = 0,
+  trialTop = 0,
   seedText = '0000000000',
   seedCursor = 0,
   seedRegion = regions[0],
@@ -89,7 +90,12 @@ function showToast() {
   type(toastText, 480, 521, 15, gold, 'center', true);
 }
 function prompts(...pairs) {
-  const text = pairs.map(([pad, keyboard, what]) => (padMode ? pad : keyboard) + '   ' + what).join('      /      ');
+  const keys = {
+    ENTER: 'accept', '⌫': 'back', F: 'fav', N: 'next',
+    '↑ ↓': ['up', 'down'], ARROWS: ['left', 'right'],
+  };
+  const parts = pairs.map(([pad, keyboard, what]) => [(padMode ? pad : keyboard) + '   ' + what, keys[keyboard]]);
+  const text = mouse.labels(parts, '      /      ', 42, 502, 15, 'left', 42, 22);
   const width = typeWidth(text, 15) + 44;
   ribbon(16, 475, width, 42, gold);
   type(text, 16 + width / 2 + 4, 502, 15, ink, 'center', true);
@@ -129,7 +135,8 @@ function trialRows() {
   ];
   for (const s of save.stages)
     rows.push({
-      title: (s.fav ? '★ ' : '') + s.name,
+      title: s.name,
+      saved: s.fav,
       detail: regionOf(s.r).name + '   ' + s.km.toFixed(2) + ' KM' + (s.w ? '   ' + (conditionOf(s.w)?.name ?? '') : ''),
       best: save.records[recordKey(s.r, s.seed, chassis.id, s.w)],
       go() {
@@ -301,6 +308,7 @@ function menuHUD() {
     mainItems.forEach((s, i) => {
       const y = 160 + i * 41,
         on = i === menuIndex;
+      mouse.add(30, y, 326, 40, 'accept', () => menuIndex = i);
       ribbon(30, y, on ? 318 : 296, 39, on ? gold : panelColor);
       if (on) ribbon(30, y, 6, 39, hot);
       type(s, 58, y + 28, 24, on ? ink : cream, 'left', true);
@@ -330,6 +338,10 @@ function menuHUD() {
     regions.forEach((r, i) => {
       const y = 148 + i * 38,
         on = i === rallyIndex;
+      mouse.add(32, y, 236, 36, () => {
+        if (rallyIndex !== i) stagePick = 0;
+        rallyIndex = i;
+      });
       if (on) ribbon(32, y, 228, 36, gold);
       flag(r.id, 48, y + 11);
       type(r.name, 84, y + 15, 17, on ? ink : cream, 'left', true);
@@ -348,6 +360,10 @@ function menuHUD() {
       const y = 148 + i * 38,
         on = i === stagePick,
         color = on ? ink : cream;
+      mouse.add(294, y, 314, 34, () => {
+        if (stagePick === i) command('accept');
+        else stagePick = i;
+      });
       if (on) ribbon(294, y, 306, 34, gold);
       type(row.name, 310, y + 14, 15, color, 'left', true);
       type(row.detail, 310, y + 30, 10, on ? ink : '#9fb0c9');
@@ -378,6 +394,7 @@ function menuHUD() {
         [padMode ? '△' : 'N', 'TIME OF DAY', save.opts.time ?? 'auto'],
       ].forEach(([button, name, id], i) => {
         const y = 374 + i * 28;
+        mouse.add(296, y - 20, 310, 28, i ? 'next' : 'fav');
         type(button, 318, y, 15, gold, 'center', true);
         type(name, 336, y, 15, cream, 'left', true);
         type(label(id), 590, y, 15, id === 'auto' ? '#9fb0c9' : gold, 'right', true);
@@ -430,11 +447,14 @@ function menuHUD() {
       const y = 353 + i * 21,
         on = i === garageRow,
         door = i === 1 || i === 4;
+      const focus = () => garageRow = i;
+      if (door) mouse.add(32, y, 372, 21, 'accept', focus);
+      else mouse.adjust(32, y, 372, 21, 386 - typeWidth(value + '   ►', 12), focus);
       if (on) ribbon(32, y, 364, 19, gold);
       type(name, 44, y + 14, 12, on ? ink : cream, 'left', true);
       type((on && !door ? '◄   ' : '') + value + (on ? (door ? '   ' + (padMode ? '×' : 'ENTER') : '   ►') : ''), 386, y + 14, 12, on ? ink : gold, 'right', true);
     });
-    prompts(['D-PAD', 'ARROWS', 'ROW  /  CHANGE'], ['R-STICK', 'W A S D', 'LOOK'], ['○', '⌫', 'BACK']);
+    prompts(['D-PAD', 'ARROWS', 'ROW  /  CHANGE'], ['R-STICK', 'W A S D', 'LOOK / DRAG'], ['○', '⌫', 'BACK']);
     return;
   }
   if (screen === 'tune') {
@@ -443,6 +463,7 @@ function menuHUD() {
     tuneRow = min(tuneRow, items.length);
     sheet(24, 120, 380, 342, 'WORKSHOP', chassis.name);
     const top = !tuneRow;
+    mouse.adjust(32, 160, 372, 22, 214, () => tuneRow = 0);
     if (top) ribbon(32, 160, 364, 21, gold);
     type('◄   ' + workshopPages()[tunePage] + '   ►', 214, 175, 13, top ? ink : gold, 'center', true);
     type(tunePage + 1 + ' / ' + workshopPages().length, 386, 175, 10, top ? ink : '#9fb0c9', 'right');
@@ -450,6 +471,7 @@ function menuHUD() {
       const y = 188 + i * 23,
         on = i + 1 === tuneRow,
         value = it.text(rig.steps[it.key], rig, chassis);
+      mouse.adjust(32, y, 372, 23, 386 - typeWidth(value + '   ►', 12), () => tuneRow = i + 1);
       if (on) ribbon(32, y, 364, 21, gold);
       type((rig.steps[it.key] ? '• ' : '') + it.name, 44, y + 15, 12, on ? ink : cream, 'left', true);
       type((on ? '◄   ' : '') + value + (on ? '   ►' : ''), 386, y + 15, 12, on ? ink : gold, 'right', true);
@@ -480,6 +502,7 @@ function menuHUD() {
     });
     if (tuneReset) {
       ribbon(250, 440, 300, 28, hot);
+      mouse.add(250, 440, 308, 28, 'next');
       type((padMode ? '△' : 'N') + '   AGAIN TO RETURN TO STOCK', 402, 459, 13, cream, 'center', true);
     }
     prompts(['D-PAD', 'ARROWS', 'ROW  /  CHANGE'], ['□', 'F', 'DRIFT SETUP'], ['△', 'N', 'STOCK'], ['○', '⌫', 'BACK']);
@@ -489,19 +512,39 @@ function menuHUD() {
     const rows = trialRows(),
       visible = 8;
     trialIndex = min(trialIndex, rows.length - 1);
-    const top = clamp(trialIndex - visible + 2, 0, max(0, rows.length - visible));
+    // Keep the list still when the mouse crosses the last visible row.
+    const last = max(0, rows.length - visible);
+    trialTop = clamp(trialTop, max(0, trialIndex - visible + 1), min(trialIndex, last));
+    const top = trialTop;
+    function scroll(dir) {
+      trialTop = clamp(top + dir, 0, last);
+      trialIndex = clamp(trialIndex, trialTop, trialTop + visible - 1);
+    }
+    const arrows = [() => scroll(-1), () => scroll(1)];
     sheet(24, 112, 620, 348, 'TIME TRIAL', chassis.name);
     rows.slice(top, top + visible).forEach((row, k) => {
       const y = 158 + k * 36,
         on = top + k === trialIndex,
         color = on ? ink : cream;
+      mouse.add(34, y, 602, 36, 'accept', () => trialIndex = top + k, arrows);
       if (on) ribbon(34, y, 594, 32, gold);
-      type(row.title, 52, y + 22, 17, color, 'left', true);
+      if (row.fav) {
+        type('★', 49, y + 21, 14, row.saved ? (on ? ink : gold) : on ? '#b49526' : '#47516a', 'center');
+        mouse.add(34, y, 28, 36, 'fav', () => trialIndex = top + k, arrows);
+        type(row.title, 65, y + 22, 17, color, 'left', true);
+      } else type(row.title, 52, y + 22, 17, color, 'left', true);
       type(row.detail, 215, y + 21, 12, on ? ink : '#c7daee');
       if (row.best) type(stamp(row.best.splits[3]), 628, y + 22, 15, color, 'right');
       else if (row.best !== undefined || top + k !== 1) type('--:--.---', 628, y + 22, 15, on ? ink : '#7d8aa3', 'right');
     });
-    if (rows.length > top + visible) type('▼', 334, 455, 11, gold, 'center');
+    if (last) {
+      arrows.forEach((action, i) => {
+        if (i ? top === last : !top) return;
+        const x = 299 + i * 70;
+        type(i ? '▼' : '▲', x, 456, 13, gold, 'center');
+        mouse.add(x - 34, 444, 68, 23, action, null, arrows);
+      });
+    }
     const extra = rows[trialIndex].fav ? [['□', 'F', 'FAVOURITE']] : [];
     prompts(['×', 'ENTER', 'DRIVE'], ...extra, ['○', '⌫', 'BACK']);
     return;
@@ -511,6 +554,7 @@ function menuHUD() {
     for (let i = 0; i < 10; i++) {
       const x = 44 + i * 40,
         on = i === seedCursor;
+      mouse.digit(x - 2, 206, 38, 80, () => seedCursor = i);
       rect(ui, on ? gold : '#22304f', x, 222, 34, 48);
       type(seedText[i], x + 17, 257, 30, on ? ink : cream, 'center', true);
       if (on) {
@@ -519,6 +563,8 @@ function menuHUD() {
       }
     }
     const on = seedCursor === 10;
+    mouse.adjust(38, 300, 404, 34, 424 - typeWidth(seedRegion.name + '   /   ' + seedRegion.surface + '   ▼', 15),
+      () => seedCursor = 10, true);
     if (on) ribbon(38, 300, 396, 34, gold);
     type('RALLY', 58, 323, 15, on ? ink : cream, 'left', true);
     type('▲   ' + seedRegion.name + '   /   ' + seedRegion.surface + '   ▼', 424, 323, 15, on ? ink : gold, 'right', true);
@@ -578,6 +624,7 @@ function menuHUD() {
   });
   if (abandon && ch) {
     ribbon(250, 440, 300, 28, hot);
+    mouse.add(250, 440, 308, 28, 'next');
     type((padMode ? '△' : 'N') + '   AGAIN TO ABANDON THE SEASON', 402, 459, 13, cream, 'center', true);
   }
   if (!ch || finished) prompts(['×', 'ENTER', 'NEW SEASON'], ['○', '⌫', 'BACK']);

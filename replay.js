@@ -142,6 +142,7 @@ function replayHUD() {
   type(Math.round(abs(replay.body.speed) * 3.6) + ' KM/H', 392, 472, 13, cream, 'right', true);
   ui.shadowColor = ink;
   ui.shadowBlur = 3;
-  type(padMode ? '×   EXIT        △   NEXT CAMERA' : 'ENTER   EXIT        C   NEXT CAMERA', 24, 520, 13, cream, 'left', true);
+  const actions = [[(padMode ? '×' : 'ENTER') + '   EXIT', 'accept'], [(padMode ? '△' : 'C') + '   NEXT CAMERA', 'view']];
+  type(mouse.labels(actions, '        ', 24, 520, 13, 'left'), 24, 520, 13, cream, 'left', true);
   ui.shadowBlur = 0;
 }

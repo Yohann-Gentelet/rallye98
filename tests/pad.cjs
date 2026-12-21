@@ -246,7 +246,8 @@ const path = require('node:path');
       ok(road.region.id === 'swe' && road.grip < 1 && race.phase === 'ready', 'D-pad down moves the rally to Sweden');
       paint();
       press(12);
-      ok(road.region.id === 'fin' && road.grip === 1, 'D-pad up returns to Finland');
+      // The new stage can be rainy. Check Finland's base grip and weather separately.
+      ok(road.region.id === 'fin' && road.region.grip === 1 && road.grip === road.sky.grip, 'D-pad up returns to Finland');
       press(9);
       for (let i = 0; i < 3; i++) press(13);
       press(0);

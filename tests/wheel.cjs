@@ -131,8 +131,46 @@ for (const origin of ['https://yohann-gentelet.github.io', 'https://rallye98.onr
   assert.equal(socket.request, '012345');
   hosted.frame(testCar, true);
   assert.deepEqual(socket.request, [null, 0]);
+  // Driver enumeration on Windows can take much longer than a live frame.
+  now += 900;
+  hosted.frame(testCar, true);
+  assert.equal(hosted.bridge.status, 'DETECTING');
   socket.reply([rim]);
   assert.equal(hosted.bridge.status, 'CONNECTED');
   assert(!hosted.armed);
 }
 console.log('PASS hosted helper requires pairing and starts with force off');
+
+const slow = wheelInputs({ source: 'local' });
+function pair() {
+  slow.bridge.pair('012345');
+  socket.onopen();
+  slow.frame(testCar, false);
+  assert.deepEqual(socket.request, [null, 0]);
+}
+pair();
+now += 11000;
+slow.frame(testCar, false);
+assert.equal(slow.bridge.status, 'SCAN TIMEOUT');
+assert.equal(socket.readyState, 3);
+const expired = socket;
+pair();
+expired.reply([rim]);
+assert.equal(slow.bridge.status, 'DETECTING');
+socket.onclose({ code: 4401 });
+assert.equal(slow.bridge.status, 'CHECK CODE');
+pair();
+socket.reply([rim]);
+assert.equal(slow.bridge.status, 'CONNECTED');
+slow.frame(testCar, false);
+now += 160;
+slow.frame(testCar, false);
+assert.equal(slow.bridge.status, 'LINK LOST');
+assert.deepEqual(slow.bridge.devices, []);
+assert(!slow.armed);
+slow.bridge.pair('012345');
+socket.readyState = 0;
+now += 21000;
+slow.frame(testCar, false);
+assert.equal(slow.bridge.status, 'OPEN TIMEOUT');
+console.log('PASS slow scan, explicit timeouts, wrong code, retry and live cutoff');

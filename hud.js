@@ -214,6 +214,7 @@ function hint() {
         ['SPACE', 'HANDBRAKE'],
       ];
   const width = padMode ? 297 : 325;
+  mouse.adjust(20, 448, width, 34, 40 + typeWidth(chassis.name, lowres ? 17 : 18) / 2);
   ribbon(20, 448, width, 34, ink);
   ribbon(20, 448, 6, 34, hot);
   type('‹  ' + chassis.name + '  ›', 40, 472, lowres ? 17 : 18, cream, 'left', true);
@@ -228,12 +229,15 @@ function hint() {
   }
 }
 function tuning() {
+  // A pause panel covers every action on the underlying grid or results.
+  mouse.begin();
   if (wheelPages.includes(panelPage)) return wheelPanel();
   rect(ui, 'rgba(4,10,26,.52)', 0, 0, 960, 540);
   rect(ui, '#101d37', 245, 37, 470, 466);
   rect(ui, hot, 245, 37, 470, 5);
   const top = panelFrom === 'garage' ? 'GARAGE' : panelFrom === 'grid' ? 'START LINE' : screen ? 'OPTIONS' : 'PAUSED';
   if (panelPage) {
+    mouse.add(264, 44, typeWidth(top, 13) + 52, 27, 'back');
     type(top + '  ›', 273, 64, 13, gold, 'left', true);
     type(panelPages[panelPage].toUpperCase(), 273, 90, 33, cream, 'left', true);
   } else type(top, 273, 83, 33, cream, 'left', true);
@@ -248,6 +252,16 @@ function tuning() {
     const y = top0 + i * pitch,
       on = i === selection,
       base = y + pitch - 8;
+    const focus = () => selection = i;
+    if (!value) mouse.add(264, y, 429, pitch, 'accept', focus);
+    else if (typeof extra === 'number') {
+      mouse.adjust(264, y, 429, pitch, 600, focus);
+      mouse.add(546, y, 108, pitch, ({ x }) => {
+        const step = clamp(Math.round((x - 548) / 10), 0, 10);
+        rows[i][2]('level', step - Math.round(extra * 10));
+        storeOptions();
+      }, focus, ['left', 'right']);
+    } else mouse.adjust(264, y, 429, pitch, 668 - typeWidth(value + '   ›', 16), focus);
     if (on) ribbon(264, y, 421, min(27, pitch - 1), gold);
     const color = on ? ink : cream;
     // Rows with a value beside them drop to small print on the stage grid.
@@ -278,19 +292,15 @@ function tuning() {
       rect(ui, gold, x + (i === 0 ? 44 : 0), 422, v * (i === 0 ? 44 : 89), 6);
     });
   }
-  type(
-    (padMode
-      ? 'D-PAD_Adjust|×_Select|' + (screen || panelPage ? '○_Back' : 'OPTIONS_Resume')
-      : 'Arrows_Adjust|Enter_Select|Esc_' + (screen || panelPage ? 'Back' : 'Resume')
-    )
-      .replaceAll('_', lowres ? ' ' : '   ')
-      .replaceAll('|', lowres ? '   ' : '      '),
-    480,
-    473,
-    13,
-    cream,
-    'center',
-  );
+  const exit = screen || panelPage ? 'Back' : 'Resume';
+  const sep = lowres ? ' ' : '   ';
+  const exitKey = padMode ? (exit === 'Back' ? '○' : 'OPTIONS') : 'Esc';
+  const actions = [
+    [(padMode ? 'D-PAD' : 'Arrows') + sep + 'Adjust', ['left', 'right']],
+    [(padMode ? '×' : 'Enter') + sep + 'Select', 'accept'],
+    [exitKey + sep + exit, 'back'],
+  ];
+  type(mouse.labels(actions, lowres ? '   ' : '      ', 480, 473, 13), 480, 473, 13, cream, 'center');
 }
 function hud(c) {
   matchGrid();
@@ -317,6 +327,11 @@ function hud(c) {
   if (!paused && !muted && audio && audio.ctx.state === 'suspended') {
     ribbon(18, 92, lowres ? 200 : 162, 25, panelColor);
     type('CLICK FOR SOUND', 33, 110, 14, cream, 'left', true);
+  }
+  if (!paused && race?.phase !== 'finished' && (race?.phase !== 'ready' || net.racing)) {
+    ribbon(679, 18, 40, 40, panelColor);
+    for (const x of [695, 705]) rect(ui, cream, x, 29, 6, 18);
+    mouse.add(679, 18, 48, 40, 'pause');
   }
   if (paused) tuning();
   else if (recoverTimer > 0 || noticeTime > 0 || unsupported) {
@@ -415,6 +430,7 @@ function results() {
   rect(ui, ink, 248, 81, 464, 376);
   rect(ui, gold, 248, 81, 464, 6);
   type('STAGE COMPLETE', 278, 128, 29, gold, 'left', true);
+  mouse.add(572, 97, 124, 38, 'replay');
   type((padMode ? 'R1' : 'V') + '   REPLAY', 682, 124, 13, cream, 'right', true);
   type(road.name + '   /   ' + (road.length / 1000).toFixed(2) + ' KM', 279, 154, 16);
   // The stage grid's larger figures take the line: car and penalty move round them.
@@ -453,35 +469,25 @@ function results() {
   }
   ribbon(263, 399, 425, 42, gold);
   const keys = padMode ? ['×', 'L1', '○'] : ['T', 'N', '⌫'];
-  type(
-    champ
-      ? (padMode ? '×' : 'ENTER') + '   CONTINUE'
-      : lowres
-        ? keys[0] + ' RETRY   ' + (mode === 'quick' ? keys[1] + ' NEW SPECIAL' : keys[2] + ' MENU')
-        : keys[0] + '   RETRY      /      ' + (mode === 'quick' ? keys[1] + '   NEW SPECIAL' : keys[2] + '   MENU'),
-    480,
-    427,
-    18,
-    ink,
-    'center',
-    true,
-  );
+  const space = lowres ? ' ' : '   ';
+  const actions = champ ? [[(padMode ? '×' : 'ENTER') + '   CONTINUE', 'accept']] : [
+    [keys[0] + space + 'RETRY', 'accept'],
+    mode === 'quick' ? [keys[1] + space + 'NEW SPECIAL', 'next'] : [keys[2] + space + 'MENU', 'back'],
+  ];
+  const gap = lowres ? '   ' : '      /      ';
+  const width = typeWidth(actions.map(([label]) => label).join(gap), 18);
+  const label = mouse.labels(actions, gap, 480, 427, 18, 'center', 42, (433 - width) / 2);
+  type(label, 480, 427, 18, ink, 'center', true);
   if (!champ) {
     const saved = stageEntry(road)?.fav;
+    const links = [
+      [(padMode ? '□   ' : 'F   ') + (saved ? 'REMOVE FAVOURITE' : 'SAVE AS FAVOURITE'), 'fav'],
+      [(padMode ? 'CREATE' : 'L') + '   SHARE LINK', 'share'],
+    ];
+    if (mode === 'quick') links.push([(padMode ? '○' : '⌫') + '   MENU', 'back']);
     ui.shadowColor = ink;
     ui.shadowBlur = 3;
-    type(
-      (padMode ? '□   ' : 'F   ') +
-        (saved ? 'REMOVE FAVOURITE' : 'SAVE AS FAVOURITE') +
-        (padMode ? '        CREATE   SHARE LINK' : '        L   SHARE LINK') +
-        (mode === 'quick' ? (padMode ? '        ○   MENU' : '        ⌫   MENU') : ''),
-      480,
-      482,
-      13,
-      cream,
-      'center',
-      true,
-    );
+    type(mouse.labels(links, '        ', 480, 482, 13), 480, 482, 13, cream, 'center', true);
     ui.shadowBlur = 0;
   }
 }
@@ -519,6 +525,8 @@ function stageHUD(c) {
   if (race.phase === 'ready') {
     const best = recordFor(road, chassis),
       ch = save.champ;
+    mouse.add(24, 204, 300, 26, 'fav');
+    mouse.add(213, 363, 111, 36, 'view');
     rect(ui, ink, 24, 204, 300, 26);
     type(tyre.name, 41, 222, 13, cream, 'left', true);
     type(padMode ? '□   TYRES + ASSISTS' : 'F   TYRES + ASSISTS', 310, 222, 13, gold, 'right', true);
@@ -543,6 +551,7 @@ function stageHUD(c) {
     routeDiagram(45, 305, 258, 54);
     type('SEED ' + road.seed, 41, 385, 13, '#c7daee');
     type(padMode ? '△   VIEW' : 'C   VIEW', 309, 385, 14, gold, 'right', true);
+    if (!locked) mouse.adjust(24, 403, 300, 67, 174);
     rect(ui, ink, 24, 403, 300, 67);
     type(
       locked ? 'EVENT CAR' : padMode ? 'D-PAD   CAR' : '←  →   CAR',
@@ -559,27 +568,22 @@ function stageHUD(c) {
       const x = 174 + dir * 132;
       poly(ui, gold, x + dir * 6, 448, x - dir * 4, 457, x - dir * 4, 439);
     }
-    const go =
-        (input.throttle ? 'GAS' : padMode ? 'R2' : 'W') +
-        '   START' +
-        (mode === 'quick' ? '      /      ' + (padMode ? 'L1' : 'N') + '   NEW SPECIAL' : ''),
-      wide = max(300, typeWidth(go, 15) + 44);
+    const actions = [[(input.throttle ? 'GAS' : padMode ? 'R2' : 'W') + '   START', 'start']];
+    if (mode === 'quick') actions.push([(padMode ? 'L1' : 'N') + '   NEW SPECIAL', 'next']);
+    const go = mouse.labels(actions, '      /      ', 42, 502, 15, 'left', 42, 22);
+    const wide = max(300, typeWidth(go, 15) + 44);
+    if (mode !== 'quick') mouse.add(16, 475, wide + 8, 42, 'start');
     ribbon(16, 475, wide, 42, gold);
     type(go, 20 + wide / 2, 502, 15, ink, 'center', true);
     ui.shadowColor = ink;
     ui.shadowBlur = 3;
-    type(
-      (mode === 'quick' ? (padMode ? 'D-PAD ▲▼   RALLY      ' : '↑ ↓   RALLY      ') : '') +
-        (padMode ? '○   MENU      CREATE   SHARE' : '⌫   MENU      L   SHARE'),
-      24,
-      533,
-      12,
-      cream,
-      'left',
-      true,
-    );
+    const links = [[(padMode ? '○' : '⌫') + '   MENU', 'back'], [(padMode ? 'CREATE' : 'L') + '   SHARE', 'share']];
+    if (mode === 'quick') links.unshift([padMode ? 'D-PAD ▲▼   RALLY' : '↑ ↓   RALLY', 'down']);
+    type(mouse.labels(links, '      ', 24, 533, 12, 'left', 22), 24, 533, 12, cream, 'left', true);
+    if (mode === 'quick') mouse.add(16, 517, padMode ? 57 : 18, 23, 'up');
     ui.shadowBlur = 0;
     if (!paused) {
+      mouse.add(665, 23, 271, 33, 'pause');
       ribbon(665, 23, 263, 33, panelColor);
       type(
         (padMode ? 'OPTIONS' : 'ESC') +

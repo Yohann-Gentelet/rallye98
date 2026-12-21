@@ -160,15 +160,14 @@ function steeringForce(car) {
 }
 
 function wheelBridge() {
-  let socket, pending = 0, sent = 0, retry = 0;
+  let socket, pending = 0, sent = 0, retry = 0, opening = 0;
   const local = ['http://localhost:9898', 'http://127.0.0.1:9898'].includes(location.origin);
   const hosted = ['https://yohann-gentelet.github.io', 'https://rallye98.onrender.com'].includes(location.origin);
   const idle = local ? 'OFFLINE' : hosted ? 'PAIR IN FFB SETUP' : 'USE LOCALHOST:9898';
   const bridge = {
     devices: [], status: idle, local, hosted,
     ready: false, failed: false,
-    // The pairing code stays in memory just until this connection opens.
-    // Never send it to the game server or store it with the bindings.
+    // Never send the pairing code to the game server or store it with the bindings.
     pair(code) {
       if (!hosted || !/^\d{6}$/.test(code) || socket) return;
       connect(code);
@@ -184,24 +183,35 @@ function wheelBridge() {
     frame(enabled, target, force) {
       if (!local && !socket) return;
       const now = performance.now();
-      if (!enabled || (pending && now - sent > 150)) {
-        socket?.close();
-        socket = null;
-        bridge.devices = [];
-        bridge.ready = false;
-        bridge.status = idle;
-        pending = 0;
-        retry = now + (enabled ? 1500 : 0);
-        return;
-      }
+      if (!enabled) return disconnect(idle);
+      // Browser permission and the first SDL device scan can both be slow.
+      // Only a neutral probe gets the longer deadline. Live input and force
+      // still cut out after 150 ms, including when a device stops responding.
+      if (socket && bridge.status === 'CONNECTING' && now - opening > 20000)
+        return disconnect('OPEN TIMEOUT');
+      if (pending && now - sent > (bridge.status === 'DETECTING' ? 10000 : 150))
+        return disconnect(bridge.status === 'DETECTING' ? 'SCAN TIMEOUT' : 'LINK LOST');
       if (local && !socket && now >= retry) connect();
       if (!pending && socket?.readyState === 1) {
-        socket.send(JSON.stringify([target, force]));
+        if (bridge.status === 'CONNECTING') {
+          bridge.status = 'DETECTING';
+          socket.send('[null,0]');
+        } else socket.send(JSON.stringify([target, force]));
         sent = now;
         pending++;
       }
     },
   };
+  function disconnect(status) {
+    const ws = socket;
+    socket = null;
+    ws?.close();
+    bridge.devices = [];
+    bridge.ready = false;
+    bridge.status = status;
+    pending = 0;
+    retry = performance.now() + (status === idle ? 0 : 2000);
+  }
   function connect(code) {
     let ws;
     try {
@@ -211,6 +221,8 @@ function wheelBridge() {
       retry = performance.now() + 2000;
       return;
     }
+    opening = performance.now();
+    bridge.failed = false;
     bridge.status = 'CONNECTING';
     if (hosted) ws.onopen = () => {
       if (ws === socket) ws.send(code);
@@ -218,7 +230,14 @@ function wheelBridge() {
     };
     ws.onmessage = (e) => {
       if (ws !== socket) return;
-      const data = JSON.parse(e.data);
+      let data;
+      try {
+        data = JSON.parse(e.data);
+      } catch {
+        return disconnect('INVALID RESPONSE');
+      }
+      if (!Array.isArray(data?.devices) || !['idle', 'ready', 'unavailable', 'error'].includes(data.state))
+        return disconnect('INVALID RESPONSE');
       bridge.devices = data.devices;
       bridge.ready = data.state === 'ready';
       if (data.state !== 'idle') bridge.failed = ['unavailable', 'error'].includes(data.state);
@@ -227,12 +246,8 @@ function wheelBridge() {
     };
     ws.onclose = (e) => {
       if (ws !== socket) return;
-      socket = null;
-      bridge.devices = [];
-      bridge.ready = false;
-      pending = 0;
-      bridge.status = ({ 4401: 'CHECK CODE', 4403: 'RESTART HELPER', 1013: 'HELPER IN USE' })[e.code] || 'OFFLINE';
-      retry = performance.now() + 2000;
+      const reason = { 4401: 'CHECK CODE', 4403: 'RESTART HELPER', 1013: 'HELPER IN USE', 1011: 'HELPER ERROR' };
+      disconnect(reason[e.code] || (bridge.status === 'CONNECTING' ? 'OFFLINE' : 'LINK LOST'));
     };
   }
   return bridge;
@@ -273,7 +288,7 @@ function wheelRows(back, page) {
     back,
     ['Force feedback', wheel.armed ? wheel.bridge.ready ? 'ON' : 'WAIT' : 'OFF', (key) => {
       if (key === 'accept') wheel.armed ? wheel.disarm() : wheel.arm();
-    }],
+    }, { toggle: true }],
     level('Force gain', 'gain', 30),
     ['Force direction', o.invert ? 'INVERTED' : 'NORMAL', () => {
       wheel.disarm();
@@ -305,6 +320,7 @@ function wheelPanel() {
   rect(ui, 'rgba(4,10,26,.65)', 0, 0, 960, 540);
   rect(ui, '#101d37', 66, 24, 828, 492);
   rect(ui, hot, 66, 24, 828, 5);
+  if (!learning) mouse.add(86, 35, 198, 29, 'back');
   type('CONTROLS   /   ' + (local ? 'LOCAL SDL' : o.source), 96, 56, 13, gold);
   type(panelPages[panelPage], 96, 87, 30, cream, 'left', true);
   type(local ? wheel.bridge.status : o.source === 'off' ? 'OFF' : 'GAMEPAD API', 861, 80, 15, gold, 'right');
@@ -312,6 +328,15 @@ function wheelPanel() {
   rows.forEach(([label, value, , extra], i) => {
     const on = i === selection, y = 105 + i * 24;
     if (extra?.page === 'installer') ffbSetup.positionRow(86, y - 1, 446, 24);
+    const focus = () => selection = i;
+    if (!learning && extra?.page !== 'installer') {
+      if (!value || extra?.bind || extra?.toggle) mouse.add(86, y - 1, 446, 24, 'accept', focus);
+      else mouse.adjust(86, y - 1, 446, 24, 513 - typeWidth(value + '  ›', 15), focus);
+      if (extra?.bind && wheel.bindings()[extra.bind]) {
+        type('×', 538, y + 17, 15, gold, 'center');
+        mouse.add(525, y - 1, 26, 24, clearBinding, focus);
+      }
+    }
     const color = on ? ink : cream;
     if (on) ribbon(86, y - 1, 438, 23, gold);
     type(label, 103, y + 17, 15, color);
@@ -359,7 +384,7 @@ function wheelPanel() {
     instructions.forEach((s, i) => type(s, 100, 308 + i * 25, 13, dim));
     hint = !local ? 'FOR STEERING TORQUE, SELECT LOCAL SDL AS THE INPUT SOURCE' :
       !wheel.device(wheel.bindings().steer) ? 'BIND THE STEERING AXIS ON YOUR WHEELBASE FIRST' :
-      'ENTER TO ARM FORCE FEEDBACK FOR THIS SESSION. ONLY ACTIVE WHEN DRIVING.';
+      'CLICK FORCE FEEDBACK OR PRESS ENTER TO ARM. ONLY ACTIVE WHEN DRIVING.';
   }
   if (o.source === 'off') hint = 'CHOOSE BROWSER OR LOCAL SDL TO BIND INPUTS';
   if (local && !['CONNECTED', 'NO CONSTANT FORCE'].includes(wheel.bridge.status))
@@ -371,6 +396,8 @@ function wheelPanel() {
       : 'PRESS FULLY AND RELEASE, OR PRESS A BUTTON';
   }
   type(hint, 480, 467, 14, gold, 'center');
-  type(learning ? 'ESC   CANCEL' : 'ARROWS   ADJUST      ENTER   SELECT / BIND      DEL   CLEAR      ESC   BACK',
-    480, 495, 13, cream, 'center');
+  const actions = learning ? [['ESC   CANCEL', wheel.cancel]] : [
+    ['ARROWS   ADJUST', ['left', 'right']], ['ENTER   SELECT / BIND', 'accept'], ['DEL   CLEAR', clearBinding], ['ESC   BACK', 'back'],
+  ];
+  type(mouse.labels(actions, '      ', 480, 495, 13), 480, 495, 13, cream, 'center');
 }

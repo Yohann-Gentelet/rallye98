@@ -797,6 +797,7 @@ function netStageHUD() {
   rect(ui, ink, 248, 81, 464, 376);
   rect(ui, gold, 248, 81, 464, 6);
   type(netTandem() ? 'TANDEM RUN' : 'TIME ATTACK', 278, 128, 29, gold, 'left', true);
+  mouse.add(572, 97, 124, 38, 'replay');
   type((padMode ? 'R1' : 'V') + '   REPLAY', 682, 124, 13, cream, 'right', true);
   type(road.name + '   /   ' + (road.length / 1000).toFixed(2) + ' KM', 279, 154, 16);
   if (newRecord) {
@@ -825,6 +826,7 @@ function netStageHUD() {
       );
   });
   ribbon(263, 399, 425, 42, gold);
+  mouse.add(263, 399, 433, 42, 'accept');
   type((padMode ? '×' : 'ENTER') + '   BACK TO THE LOBBY', 480, 427, 18, ink, 'center', true);
   return true;
 }
@@ -835,6 +837,7 @@ function netHUD() {
     ['HOST A RACE', 'JOIN A RACE', 'DRIVER'].forEach((s, i) => {
       const y = 200 + i * 44,
         on = i === net.pick;
+      mouse.add(32, y, 388, 40, 'accept', () => net.pick = i);
       if (on) ribbon(32, y, 380, 38, gold);
       type(s, 52, y + 27, 21, on ? ink : cream, 'left', true);
       if (i === 2) type(netName(), 396, y + 27, 21, on ? ink : gold, 'right', true);
@@ -856,6 +859,7 @@ function netHUD() {
     for (let i = 0; i < n; i++) {
       const x = 52 + i * 46,
         on = i === e.cursor;
+      mouse.digit(x - 2, 211, 42, 86, () => e.cursor = i);
       rect(ui, on ? gold : '#22304f', x, 228, 38, 52);
       type(e.chars[i], x + 19, 266, 32, on ? ink : cream, 'center', true);
       if (on) {
@@ -886,12 +890,16 @@ function netHUD() {
     const y = 148 + i * 30,
       on = i === net.row,
       mine = host || i === 5;
+    if (mine) mouse.adjust(32, y, 364, 29, 378 - typeWidth(value + '   ►', 13), () => net.row = i);
     if (on) ribbon(32, y, 356, 26, gold);
     type(name, 46, y + 18, 13, on ? ink : mine ? cream : '#7d8aa3', 'left', true);
     type((on ? '◄   ' : '') + value + (on ? '   ►' : ''), 378, y + 18, 13, on ? ink : mine ? gold : '#9fb0c9', 'right', true);
   });
   const go = host ? 'START THE RACE' : net.me.ready ? 'READY.   WAITING FOR THE HOST' : 'PRESS WHEN READY',
     on = net.row === 6;
+  mouse.add(32, 332, 364, 32, 'accept', () => net.row = 6);
+  mouse.add(32, 414, 356, 34, 'share');
+  mouse.add(16, 517, 280, 23, 'share');
   ribbon(32, 332, 356, 32, on ? gold : ink);
   type(go, 214, 354, 15, on ? ink : cream, 'center', true);
   type(

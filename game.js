@@ -124,6 +124,7 @@ const screenEl = document.querySelector('main');
 const rumble = haptics();
 const wheel = wheelInputs(save.opts.wheel);
 const ffbSetup = forceFeedbackSetup();
+const mouse = menuMouse(screenEl);
 const lights = lightbar();
 lights.connect(false);
 let padMode = false,
@@ -411,6 +412,7 @@ function pause(value) {
   audio?.radio.stop();
   wheel.cancel();
   if (value && wheel.armed) wheel.bridge.stop();
+  if (race) race.startRequested = false;
   paused = value;
   selection = 0;
   panelPage = panelFrom = '';
@@ -826,6 +828,8 @@ function act(key) {
       if (!done) tell(['CHASE', 'CLOSE CHASE', 'ROOF'][driveView] + ' CAM');
     }
   }
+  // The mouse can start the countdown without applying throttle.
+  if (grid && key === 'start') race.startRequested = true;
   // Tyres are chosen on the start line, once the road and weather are known.
   // The assists share their menu.
   if (grid && key === 'fav') {
@@ -864,6 +868,13 @@ const binds = {
   ArrowLeft: 'left',
   ArrowRight: 'right',
 };
+function clearBinding() {
+  const name = panelRows()[selection][3]?.bind;
+  if (name) {
+    wheel.clear(name);
+    storeOptions();
+  }
+}
 window.onkeydown = (e) => {
   if (ffbSetup.handles(e.target)) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -875,14 +886,7 @@ window.onkeydown = (e) => {
     if (e.code === 'Escape' || e.code === 'Backspace') wheel.cancel();
     return;
   }
-  if (wheelPages.includes(panelPage) && e.code === 'Delete') {
-    const name = panelRows()[selection][3]?.bind;
-    if (name) {
-      wheel.clear(name);
-      storeOptions();
-    }
-    return;
-  }
+  if (wheelPages.includes(panelPage) && e.code === 'Delete') return clearBinding();
   keys.add(e.code);
   if (e.code === 'KeyE') shiftKeys.up = true;
   if (e.code === 'KeyQ') shiftKeys.down = true;
@@ -919,6 +923,7 @@ window.onkeyup = (e) => keys.delete(e.code);
 window.onpointerdown = (event) => {
   if (ffbSetup.handles(event.target)) return;
   enableAudio();
+  if (mouse.handles(event)) return;
   // A click is the gesture WebHID needs to ask for the DualSense lightbar.
   const pads = Array.from(navigator.getGamepads?.() || []);
   lights.connect(shiftLight, pads.some((p) => p?.connected && /dualsense|054c/i.test(p.id)));
@@ -1259,7 +1264,9 @@ function frame(now) {
   last0 = now;
   vibrate(now);
   ffbSetup.refresh();
+  mouse.begin();
   paint();
+  mouse.end();
   if (query.has('fps')) type(Math.round(1000 / frameTime) + ' FPS', 480, 534, 13, gold, 'center');
   const tube = crtOn && !!crt;
   screenEl.classList.toggle('crt', tube);
