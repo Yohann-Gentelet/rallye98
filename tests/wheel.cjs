@@ -172,6 +172,62 @@ frame();
 assert(native.poll([]).lost && !native.armed && socket.readyState === 3);
 console.log('PASS tyre force, session arming, direction, pause and stale bridge cutoff');
 
+// Measure the actual force commands, with no cornering load to mask the
+// alternating signals. No real wheel or motor is involved.
+const feedback = wheelInputs({ source: 'local', local: native.options.local, gain: 0.3 });
+const contact = { front: true, normal: 3000, lateral: 0, sliding: 0, travel: 20 };
+const rigCar = { wheels: [contact, contact], speed: 20 };
+function pulseFrame(live = true, ms = 1000 / 60) {
+  now += ms;
+  feedback.frame(rigCar, live);
+  const [target, force] = socket.request;
+  assert(Math.abs(force) <= feedback.options.gain);
+  socket.reply([rim], target === 4 ? 'ready' : 'idle');
+  feedback.poll([]);
+  return force;
+}
+const trace = (frames = 60) => Array.from({ length: frames }, () => pulseFrame());
+const peak = values => Math.max(...values.map(Math.abs));
+const cycles = values => values.filter((x, i) => x > 0 && values[i - 1] <= 0).length;
+pulseFrame();
+feedback.arm();
+assert.equal(pulseFrame(), 0);
+assert.equal(peak(trace()), 0);
+contact.sliding = 6;
+const slideTrace = trace();
+assert(peak(slideTrace) > 0.04 && cycles(slideTrace) >= 11 && cycles(slideTrace) <= 14);
+feedback.options.slideEffect = 0;
+assert.equal(peak(trace()), 0);
+contact.locked = true;
+const lockTrace = trace();
+assert(peak(lockTrace) > peak(slideTrace) && cycles(lockTrace) >= 5 && cycles(lockTrace) <= 8);
+feedback.options.lockEffect = 0;
+feedback.options.slideEffect = 1;
+assert.equal(peak(trace()), 0); // A lock must not also generate scrub.
+feedback.options.lockEffect = 1;
+contact.front = false;
+assert(peak(trace().slice(30)) > 0 && peak(trace()) < peak(lockTrace));
+contact.locked = false;
+contact.sliding = 0;
+assert.equal(peak(trace().slice(30)), 0);
+contact.sliding = 5;
+assert(peak(trace()) > 0);
+assert.equal(pulseFrame(false), 0);
+assert.equal(pulseFrame(), 0);
+rigCar.airborne = true;
+assert.equal(peak(trace()), 0);
+rigCar.airborne = false;
+rigCar.speed = 0;
+assert.equal(peak(trace()), 0);
+rigCar.speed = 20;
+assert.equal(peak(Array.from({ length: 10 }, () => pulseFrame(true, 80))), 0);
+contact.front = true;
+contact.lateral = 15000;
+assert(trace().every(f => f === -feedback.options.gain));
+feedback.disarm();
+assert.deepEqual(socket.request, [null, 0]);
+console.log('PASS slide vibration, distinct lockup judder, rear cues, fade, muting and force ceiling');
+
 for (const origin of ['https://yohann-gentelet.github.io', 'https://rallye98.onrender.com']) {
   location.origin = origin;
   const hosted = wheelInputs({ source: 'local' });

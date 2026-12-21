@@ -69,7 +69,9 @@ const puppeteer = require('puppeteer');
     await click(127, 114, () => panelPage === 'wheel');
     await click(170, 166, () => panelPage === 'force');
     await click(510, 163, () => wheel.options.gain === .06);
-    await click(190, 260, () => ffbSetup.active);
+    await click(510, 212, () => save.opts.wheel.slideEffect === .55);
+    await click(200, 236, () => save.opts.wheel.lockEffect === .45);
+    await click(190, 308, () => ffbSetup.active);
     await page.click('#ffb .close');
     await frame();
     for (const expected of ['wheel', 'controls', '']) {

@@ -4,11 +4,12 @@
 function wheelInputs(saved) {
   const options = Object.assign({
     source: 'browser', browser: {}, local: {}, pattern: false,
-    pedal: 0.03, gain: 0.05, invert: false,
+    pedal: 0.03, gain: 0.05, invert: false, slideEffect: 0.5, lockEffect: 0.5,
   }, saved);
   // Older profiles stored a steering dead zone alongside the pedal setting.
   delete options.centre;
   const bridge = wheelBridge();
+  const effects = tyreFeedback();
   let devices = [], capture = null, last = {}, connected = new Set(), armed = false;
   const bindings = () => options[options.source] || {};
   const device = (binding) => binding && devices.find((p) => p.key === binding.key);
@@ -31,6 +32,7 @@ function wheelInputs(saved) {
     return clamp((delta / b.span - options.pedal) / (1 - options.pedal), 0, 1);
   }
   function disarm() {
+    effects.reset();
     if (armed) bridge.stop();
     armed = false;
   }
@@ -151,10 +153,20 @@ function wheelInputs(saved) {
     },
     pause() {
       // Zero force on the open effect. Only disarming releases the SDL handle.
+      effects.reset();
       if (armed) bridge.stop(target());
     },
     frame(car, driving, allowForce = true) {
-      const torque = driving && allowForce && armed && bridge.ready ? steeringForce(car) * options.gain * (options.invert ? -1 : 1) : 0;
+      let torque = 0;
+      if (!driving || !allowForce || !armed || !bridge.ready || bridge.stale || !options.gain) {
+        effects.reset();
+      } else if (bridge.canSend) {
+        const rack = steeringForce(car);
+        const vibration = effects.sample(car, options, performance.now());
+        // Leave equal room for both halves of a pulse, even at full cornering load.
+        const room = 1 - abs(rack);
+        torque = (rack + clamp(vibration, -room, room)) * options.gain * (options.invert ? -1 : 1);
+      }
       bridge.frame(options.source === 'local', target(), torque, driving);
     },
   };
@@ -173,6 +185,55 @@ function steeringForce(car) {
   return clamp(force / 6500, -1, 1) * clamp(abs(car.speed) / 4, 0, 1);
 }
 
+// Two alternating signals mixed into the helper's existing constant-force
+// command. Sliding tread buzzes faster than a locked tyre skipping along the road.
+function tyreFeedback() {
+  let last = null, slide = 0, lock = 0, slidePhase = 0, lockPhase = 0;
+  function reset() {
+    last = null;
+    slide = lock = slidePhase = lockPhase = 0;
+  }
+  function sample(car, options, now) {
+    const speed = abs(car.speed);
+    let scrub = 0, drag = 0, grounded = false;
+    for (const w of car.wheels) {
+      if (!w.normal) continue;
+      grounded = true;
+      // The front axle transmits most of the vibration through the rack.
+      // A rear slide or a handbrake lock still gives a lighter cue.
+      const weight = w.front ? 0.5 : 0.18;
+      if (w.locked) drag += weight * clamp((w.travel - 1) / 7, 0, 1);
+      else scrub += weight * clamp((w.sliding - 0.4) / 4, 0, 1);
+    }
+    if (car.airborne || !grounded || speed <= 1) {
+      reset();
+      return 0;
+    }
+    const dt = last === null ? 0 : (now - last) / 1000;
+    last = now;
+    // Ease in and out with real elapsed time. Drop the effect on long stalls
+    // so a missed oscillation cannot turn into a sustained steering pull.
+    if (dt > 0.1) {
+      reset();
+      return 0;
+    }
+    slide = smooth(slide, min(scrub, 1), 32, dt);
+    lock = smooth(lock, min(drag, 1), 40, dt);
+    if (slide < 0.001) slide = 0;
+    if (lock < 0.001) lock = 0;
+    const pace = min(speed / 35, 1);
+    const slideCycles = (11 + 3 * pace) * dt, lockCycles = (5 + 3 * pace) * dt;
+    slidePhase = (slidePhase + TAU * slideCycles) % TAU;
+    lockPhase = (lockPhase + TAU * lockCycles) % TAU;
+    // Fade out frequencies the actual helper update rate cannot reproduce.
+    const pulse = (phase, cycles) => sin(phase) * clamp((0.5 - cycles) / 0.1, 0, 1);
+    const buzz = 0.30 * options.slideEffect * slide * pulse(slidePhase, slideCycles);
+    const judder = 0.50 * options.lockEffect * lock * pulse(lockPhase, lockCycles);
+    return clamp((speed - 1) / 4, 0, 1) * (buzz + judder);
+  }
+  return { sample, reset };
+}
+
 function wheelBridge() {
   let socket, pending = 0, sent = 0, retry = 0, opening = 0;
   let drivingSince = null, forcePending = false, staleSample = false;
@@ -183,6 +244,7 @@ function wheelBridge() {
   const bridge = {
     devices: [], status: idle, local, hosted,
     ready: false, failed: false,
+    get canSend() { return !pending && socket?.readyState === 1; },
     get stale() { return staleSample || (pending > 0 && performance.now() - sent > liveTimeout); },
     // Never send the pairing code to the game server or store it with the bindings.
     pair(code) {
@@ -215,7 +277,7 @@ function wheelBridge() {
       if (pending && (liveStall || now - sent > idleTimeout))
         return disconnect(detecting ? 'SCAN TIMEOUT' : 'LINK LOST');
       if (local && !socket && now >= retry) connect();
-      if (!pending && socket?.readyState === 1) {
+      if (bridge.canSend) {
         if (bridge.status === 'CONNECTING') {
           bridge.status = 'DETECTING';
           socket.send('[null,0]');
@@ -307,9 +369,9 @@ function wheelRows(back, page) {
       if (key === 'accept' && o.source !== 'off') wheel.begin(name);
     }, { bind: name }];
   }
-  function level(label, key, limit) {
+  function level(label, key, limit, step = 1) {
     return [label, Math.round(o[key] * 100) + '%', (_, dir) => {
-      o[key] = clamp(Math.round(o[key] * 100) + dir, 0, limit) / 100;
+      o[key] = clamp(Math.round(o[key] * 100) + dir * step, 0, limit) / 100;
     }];
   }
   if (panelPage === 'gates') return [
@@ -327,6 +389,8 @@ function wheelRows(back, page) {
       wheel.disarm();
       o.invert = !o.invert;
     }],
+    level('Slide vibration', 'slideEffect', 100, 5),
+    level('Lockup judder', 'lockEffect', 100, 5),
     ['Steering dead zone', '0%', null],
     level('Pedal dead zone', 'pedal', 25),
     ['Install or pair FFB helper', null, (key) => key === 'accept' && ffbSetup.open(), { page: 'installer' }],
@@ -414,7 +478,7 @@ function wheelPanel() {
       'LEAVING THE WINDOW DISARMS IT.',
       'WRONG DIRECTION? STOP AND INVERT.',
     ];
-    instructions.forEach((s, i) => type(s, 100, 308 + i * 25, 13, dim));
+    instructions.forEach((s, i) => type(s, 100, 350 + i * 25, 13, dim));
     hint = !local ? 'FOR STEERING TORQUE, SELECT LOCAL SDL AS THE INPUT SOURCE' :
       !wheel.device(wheel.bindings().steer) ? 'BIND THE STEERING AXIS ON YOUR WHEELBASE FIRST' :
       'CLICK FORCE FEEDBACK OR PRESS ENTER TO ARM. ONLY ACTIVE WHEN DRIVING.';

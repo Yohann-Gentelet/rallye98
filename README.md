@@ -73,6 +73,8 @@ In another terminal run `node server.js 9898 127.0.0.1`. Open [the local game](h
 
 Force feedback starts off each session. Gain defaults to 5% and is capped at 30% of full command. Check at low speed that the wheel resists turning into a corner. If it pulls further into the turn, pause immediately, invert **Force direction** and re-arm. Torque follows the front tyres' lateral forces and fades as they slide or lock. It stops during pause, countdown and replay. Losing focus or a mapped device disarms it. Each effect expires after 100 ms without renewal. Driver support and direction need checking on the actual rig.
 
+In **Force feedback and tuning**, **Slide vibration** adds a fine buzz as the tyres scrub. **Lockup judder** adds a slower, stronger pulse when braking locks a wheel. Rear-wheel slides and handbrake lockups give a lighter cue. Both settings start at 50% of their effect strength. Set either to 0% to mute it. **Force gain** limits the combined steering torque and vibration.
+
 ## Eight rallies, eleven cars in two classes
 
 **Quick Rally** now opens a selection screen. D-pad up/down picks the rally, left/right picks the stage, Cross drives. Each rally has four classic stages that are the same for everybody and keep their own records and ghosts, plus **Fresh Special**, which generates a new road each time. On the grid, D-pad up/down still changes the rally for a fresh special.
